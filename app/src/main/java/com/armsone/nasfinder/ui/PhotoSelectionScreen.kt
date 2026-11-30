@@ -83,7 +83,7 @@ internal fun PhotoSelectionScreen(
     Scaffold(
         containerColor = Color.Transparent,
         topBar = {
-            PorcelainTopBar(title = "사진 선별", onBack = onBack)
+            PorcelainTopBar(title = "한양 사진 선별", onBack = onBack)
         },
     ) { padding ->
         LazyColumn(
@@ -150,7 +150,7 @@ internal fun PhotoSelectionScreen(
                                         TextButton(onClick = { onDiscardPendingShare(share.id) }) { Text("제외") }
                                     }
                                 }
-                                Button(onClick = onOpenPendingShares) { Text("선택하러 가기") }
+                                Button(onClick = onOpenPendingShares) { Text("대기 항목 열기") }
                             }
                         }
                     }

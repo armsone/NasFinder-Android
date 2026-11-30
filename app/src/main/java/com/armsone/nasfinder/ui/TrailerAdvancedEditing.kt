@@ -812,40 +812,6 @@ fun changedManualFields(before: EditorScene, after: EditorScene): ManualFields {
 }
 
 /**
- * Toggles automation lock for scenes in [keys].
- * When unlocking, clears whole-manual protection while preserving authored content (caption, volume, framing, adjustments).
- */
-fun setAutomationProtected(
-    isProtected: Boolean,
-    keys: Set<Long>,
-    scenes: List<EditorScene>,
-): List<EditorScene> {
-    return scenes.map { scene ->
-        if (scene.key !in keys) scene
-        else if (isProtected) {
-            scene.copy(automationProtected = true)
-        } else {
-            var contentMask = scene.manual.rawMask and ManualFields.CONTENT_MASK
-            if (scene.automationProtected) {
-                if (scene.caption != null) contentMask = contentMask or ManualField.CAPTION.mask
-                if (scene.sourceVolume != 1f) contentMask = contentMask or ManualField.AUDIO.mask
-                if (scene.hasCustomFraming) contentMask = contentMask or ManualField.FRAMING.mask
-                val adj = scene.adjustments
-                if (adj != null) {
-                    if (adj.rate != 1.0 || adj.transition != null) contentMask = contentMask or ManualField.ADJUST.mask
-                    if (adj.color != null || adj.keyframes.isNotEmpty()) contentMask = contentMask or ManualField.FRAMING.mask
-                    if (adj.cues.isNotEmpty() || adj.suppressions.isNotEmpty()) contentMask = contentMask or ManualField.CAPTION.mask
-                }
-            }
-            scene.copy(
-                automationProtected = false,
-                manual = ManualFields(contentMask),
-            )
-        }
-    }
-}
-
-/**
  * Merges newly generated caption cues into the scene identified by [sceneKey].
  * Preserves user-edited cues and deletion tombstones without promoting generated cues to manual protection.
  */

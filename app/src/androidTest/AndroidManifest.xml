@@ -9,4 +9,5 @@
         android:name="com.armsone.nasfinder.smoke.BeatAuditInstrumentation"
         android:label="NasFinder beat audit"
         android:targetPackage="com.armsone.nasfinder" />
+    <instrumentation android:name="com.armsone.nasfinder.smoke.AiShotFlowInstrumentation" android:label="NasFinder AiShot flow" android:targetPackage="com.armsone.nasfinder" />
 </manifest>

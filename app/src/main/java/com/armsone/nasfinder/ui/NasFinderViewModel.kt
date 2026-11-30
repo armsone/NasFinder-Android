@@ -256,6 +256,7 @@ data class PendingImportEntry(
 /** Picked videos kept until the user adds them (copy by default) or cancels; a failed reference attempt keeps them here. */
 data class PendingCollectionImport(
     val entries: List<PendingImportEntry>,
+    val originPrivate: Boolean = PrivacyMode.isActive,
     val working: Boolean = false,
     val problem: String? = null,
     val excludedNote: String? = null,
@@ -428,7 +429,7 @@ data class ImagePreviewState(
 
 enum class BuiltInPreviewKind { IMAGE, VIDEO, AUDIO, PDF }
 
-enum class LocalMediaEditIntent { NONE, TRAILER, MUSIC }
+enum class LocalMediaEditIntent { NONE, TRAILER, MUSIC, FINISHED_MOVIES }
 
 /**
  * 선택 chosen from the home favorite task panel: the folder [parentPath] of [connectionId] ("phonehard" for PhoneHard) opens
@@ -553,11 +554,14 @@ sealed interface Screen {
     data class LocalPhotoLibrary(
         val initialIntent: LocalMediaEditIntent = LocalMediaEditIntent.NONE,
         val googlePhotosSource: Boolean = false,
+        val moviePreset: MoviePresetChoice? = null,
+        val homeSelectionId: String? = null,
     ) : Screen
     data object WebBrowser : Screen
     data object WebHard : Screen
     data object MaterialBasket : Screen
     data object VideoDrafts : Screen
+    data object FinishedMovies : Screen
     data object VideoCollections : Screen
 }
 
@@ -565,6 +569,42 @@ sealed interface Screen {
 internal const val EDITOR_EXPORT_SAVING_STATUS = "편집본을 저장하는 중…"
 
 class NasFinderViewModel(private val application: NasFinderApplication) : ViewModel() {
+    private val acceptedAiShotFiles = java.util.concurrent.ConcurrentHashMap<String, File>()
+    internal val aiShotTarget = kotlinx.coroutines.flow.MutableStateFlow<AiShotTarget?>(null)
+
+    fun openAiShot(inCurrentProject: Boolean = false, startInCapture: Boolean = false) {
+        val trailer = _state.value.trailer
+        if (trailer?.busy == true || trailer?.export?.running == true) {
+            showMessage("현재 영상 작업이 끝나면 촬영할 수 있습니다.")
+            return
+        }
+        val target = if (inCurrentProject) trailer?.takeIf { it.prepared && it.editor != null && PrivacyMode.isVisible(it.originPrivate) } ?: return else null
+        aiShotTarget.value = AiShotTarget(application.filesDir, target?.draftId, target?.directory,
+            PrivacyMode.isActive, target?.originPrivate == true, startInCapture)
+    }
+
+    internal fun acceptAiShot(target: AiShotTarget, selected: List<File>) {
+        if (aiShotTarget.value != target || PrivacyMode.isActive != target.privateMode) return
+        val existing = _state.value.trailer
+        if (existing?.busy == true || existing?.export?.running == true) return
+        if (target.projectDirectory != null && (existing?.directory != target.projectDirectory || existing.editor == null)) return
+        val files = selected.distinct().filter(target::owns).sortedBy { it.name }
+        if (files.isEmpty()) return
+        files.forEach { acceptedAiShotFiles[target.origin(it)] = it }
+        aiShotTarget.value = null
+        if (target.projectDirectory != null && existing != null) {
+            val inUse = (existing.sources.map { it.originKey } + existing.pendingAdds.map { it.originKey }).toSet()
+            editorAddCandidates(files.filterNot { target.origin(it) in inUse }.mapIndexed { index, file ->
+                EditorAddCandidate.LocalUri(Uri.fromFile(file), "AiShot 스윙 ${index + 1}.mp4", true, file.lastModified(), target.origin(file))
+            })
+        } else {
+            prepareTrailer(names = files.indices.map { "AiShot 스윙 ${it + 1}.mp4" }, captureTimes = files.map(File::lastModified),
+                originKeys = files.map(target::origin), jobPrivate = target.privateMode, forceNew = true) { index, destination ->
+                withContext(Dispatchers.IO) { files[index].copyTo(destination) }
+            }
+        }
+    }
+
     private val repository = application.connections
     private val favoriteRepository = application.favorites
     private val settingsRepository = application.settings
@@ -728,7 +768,13 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         }
     }
 
+    private var selectionReturnTab = MainNavigationDestination.TOOLS
+
+    fun closePhotoSelection() = selectMainDestination(selectionReturnTab)
+
     fun show(screen: Screen) {
+        if (screen == Screen.PhotoSelection && _state.value.screen != Screen.PhotoSelection)
+            selectionReturnTab = _state.value.activeMainTab
         val section = when (screen) {
             Screen.Settings -> MainNavigationDestination.SETTINGS
             Screen.PhotoSelection,
@@ -739,9 +785,10 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
             Screen.SuperThumbnailReport,
             Screen.ThumbnailCache -> MainNavigationDestination.TOOLS
             Screen.MaterialBasket,
+            Screen.FinishedMovies,
             Screen.VideoDrafts -> MainNavigationDestination.VIDEO
-            is Screen.LocalPhotoLibrary -> if (screen.initialIntent == LocalMediaEditIntent.TRAILER ||
-                screen.initialIntent == LocalMediaEditIntent.MUSIC
+            is Screen.LocalPhotoLibrary -> if (screen.homeSelectionId != null) MainNavigationDestination.HOME else if (screen.initialIntent == LocalMediaEditIntent.TRAILER ||
+                screen.initialIntent == LocalMediaEditIntent.MUSIC || screen.initialIntent == LocalMediaEditIntent.FINISHED_MOVIES
             ) {
                 MainNavigationDestination.VIDEO
             } else {
@@ -4355,7 +4402,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                 _state.update { it.copy(message = "공유할 영상을 준비하는 중입니다…") }
                 val staged = withContext(Dispatchers.IO) {
                     check(source.isFile && source.length() > 0L) { "내보낸 영상 파일을 찾을 수 없습니다. 다시 내보내 주세요." }
-                    stageVideoForShare(source, "trailer_${directory.absolutePath.hashCode().toUInt()}_r${revision}_${source.length()}/${trailerTimestampName(session.isMusicOverlayMode, source.lastModified())}.mp4")
+                    stageVideoForShare(source, "trailer_${directory.absolutePath.hashCode().toUInt()}_r${revision}_${source.length()}/${trailerTimestampName(session.isMusicOverlayMode, source.lastModified(), trailerPreview = session.isTrailerPreview)}.mp4")
                 }
                 val live = _state.value.trailer
                 if (live == null || live.directory != directory || live.revision != revision ||
@@ -4598,6 +4645,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         }
         hideShare(share.id)
         _state.update {
+            selectionReturnTab = MainNavigationDestination.TOOLS
             it.copy(activeMainTab = MainNavigationDestination.TOOLS, screen = Screen.PhotoSelection, message = null)
         }
         photoSelection.start(
@@ -5037,6 +5085,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                 launchTrailerStaging(owner) {
                     prepareTrailer(
                         names = candidatesWithTime.map { it.first.name },
+                        isTrailerPreview = true,
                         captureTimes = candidatesWithTime.map { it.second },
                         initialExcludedCount = skippedCount,
                         stage = { index, destination ->
@@ -5094,7 +5143,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         // Origin identity is only recorded when the connection is certain (the open browser); favorites stay null.
         val originConnectionId = if (owner == null) (_state.value.screen as? Screen.Browser)?.connection?.id else null
         launchTrailerStaging(owner) {
-            prepareTrailer(media.map { it.name }, captureTimes = captureTimes, originKeys = media.map { item -> originConnectionId?.let { editorOriginRemote(it, item.path) } }) { index, destination ->
+            prepareTrailer(media.map { it.name }, isTrailerPreview = true, captureTimes = captureTimes, originKeys = media.map { item -> originConnectionId?.let { editorOriginRemote(it, item.path) } }) { index, destination ->
                 val item = media[index]
                 activeService.download(item, destination) { received, total ->
                     _state.update { current ->
@@ -5178,15 +5227,18 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         }.getOrDefault(0L).takeIf { it > 0L }
             ?: if (uri.scheme == "file") uri.path?.let { File(it).lastModified() } ?: 0L else 0L
 
-    fun startLocalMediaTrailer(uris: List<Uri>) {
+    fun startLocalMediaTrailer(uris: List<Uri>) =
+        startLocalMediaTrailer(uris, (_state.value.screen as? Screen.LocalPhotoLibrary)?.moviePreset)
+
+    private fun startLocalMediaTrailer(uris: List<Uri>, preset: MoviePresetChoice?) {
         if (uris.isEmpty()) return
         val activeUris = uris.distinct()
-        trailerRetry = { startLocalMediaTrailer(activeUris) }
+        trailerRetry = { startLocalMediaTrailer(activeUris, preset) }
         val names = activeUris.map { uri ->
             queryName(uri) ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "미디어"
         }
         val captureTimes = activeUris.map { uri -> localCaptureTime(uri) }
-        prepareTrailer(names, captureTimes = captureTimes, motionSourceUris = activeUris, originKeys = activeUris.map { editorOriginLocal(it.toString()) }) { index, destination ->
+        prepareTrailer(names, moviePreset = preset, captureTimes = captureTimes, motionSourceUris = activeUris, originKeys = activeUris.map { editorOriginLocal(it.toString()) }) { index, destination ->
             val uri = activeUris[index]
             kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
                 application.contentResolver.openInputStream(uri)?.use { input ->
@@ -5210,7 +5262,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         if (selected.isEmpty() || selected.any { val item = it.asPreviewItem(); !item.isVideo && !item.isImage }) return
         trailerRetry = { startInboxTrailer(ids) }
         val captureTimes = selected.map { it.importedAt.toEpochMilli() }
-        prepareTrailer(selected.map { it.originalFilename }, captureTimes = captureTimes, originKeys = selected.map { editorOriginPhoneHard(it.id.toString()) }) { index, destination ->
+        prepareTrailer(selected.map { it.originalFilename }, isTrailerPreview = true, captureTimes = captureTimes, originKeys = selected.map { editorOriginPhoneHard(it.id.toString()) }) { index, destination ->
             kotlinx.coroutines.runInterruptible(Dispatchers.IO) {
                 selected[index].file.inputStream().buffered().use { input ->
                     destination.outputStream().buffered().use { output ->
@@ -5586,6 +5638,8 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         initialMusicPolicy: TrailerMusicPolicy = TrailerMusicPolicy.LOOP_MUSIC,
         initialMusicFitCount: Int = 1,
         forceNew: Boolean = false,
+        isTrailerPreview: Boolean = false,
+        moviePreset: MoviePresetChoice? = null,
         originKeys: List<String?> = emptyList(),
         // 시작할 때 고정한 출처. null이면 지금 모드를 한 번 읽는다(명시한 false는 모드를 다시 읽지 않는 공개 출처다).
         jobPrivate: Boolean? = null,
@@ -5619,6 +5673,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
             it.copy(
                 trailer = TrailerSession(
                     directory = directory,
+                    isTrailerPreview = isTrailerPreview,
                     isMusicOverlayMode = isMusicOverlayMode,
                     musicTrack = initialMusicTrack,
                     musicPolicy = initialMusicPolicy,
@@ -5711,10 +5766,10 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                     _state.update { it.copy(message = "취소했습니다. 읽지 못한 항목은 작업대에 그대로 남아 있고 ‘다시 연결’할 수 있습니다. 이번 실행의 임시 파일만 정리했습니다.") }
                     return@launch
                 }
-                finishTrailerPreparation(directory, sources.toList(), initialExcludedCount + undecodableCount, isMusicOverlayMode, initialMusicTrack, initialMusicPolicy, initialMusicFitCount)
+                finishTrailerPreparation(directory, sources.toList(), initialExcludedCount + undecodableCount, isMusicOverlayMode, initialMusicTrack, initialMusicPolicy, initialMusicFitCount, moviePreset)
                 trailerJob = null
             } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); updateTrailer(directory) { it.copy(busy = false, error = failure.message ?: "예고편을 만들지 못했습니다.", progress = null) } }
+            catch (failure: Exception) { kotlinx.coroutines.currentCoroutineContext().ensureActive(); updateTrailer(directory) { it.copy(busy = false, error = failure.message ?: "영상을 만들지 못했습니다.", progress = null) } }
         }
     }
 
@@ -5840,6 +5895,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         initialMusicTrack: TrailerMusicTrack?,
         initialMusicPolicy: TrailerMusicPolicy,
         initialMusicFitCount: Int,
+        moviePreset: MoviePresetChoice? = null,
     ) {
                 // 촬영순 default: capture timestamp deterministic fallback (captureTimeMillis -> lastModified -> id)
                 val sortedSources = sortTrailerSources(stagedSources, "촬영순")
@@ -5854,10 +5910,15 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                 val videoDurations = preparedSources.filter { !it.isImage }.map { it.duration }
                 val minVideoDuration = videoDurations.minOrNull() ?: 4.0
                 val trailerDefaults = if (isMusicOverlayMode) null else recommendedTrailerDefaults(preparedSources)
-                val length = trailerDefaults?.clipLength ?: minVideoDuration.coerceAtLeast(1.0)
+                val length = moviePreset?.clipSeconds ?: trailerDefaults?.clipLength ?: minVideoDuration.coerceAtLeast(1.0)
+                val presetTrack = moviePreset?.music?.let { sample -> withContext(Dispatchers.IO) { sample.track(application) } }
+                val travelMoments = if (moviePreset == MoviePresetChoice.TRAVEL) withContext(Dispatchers.IO) { preparedSources.map(JourneyMoment::of) } else emptyList()
+                val presetProject = moviePreset?.let { preset ->
+                    withContext(Dispatchers.Default) { preset.newHomeProject(preparedSources, travelMoments) }
+                }
                 val hasVideos = preparedSources.any { !it.isImage }
-                val photoLength = if (isMusicOverlayMode) 1.0 else defaultPhotoClipLength(length, hasVideos)
-                val initialTotal = trailerDefaults?.total
+                val photoLength = if (presetProject != null) length else if (isMusicOverlayMode) 1.0 else defaultPhotoClipLength(length, hasVideos)
+                val initialTotal = presetProject?.totalDuration ?: trailerDefaults?.total
                     ?: preparedSources.sumOf { if (it.isImage) photoLength else it.duration }
                 val statusMessage = if (isMusicOverlayMode) {
                     "음악을 선택해 주세요."
@@ -5871,13 +5932,14 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                         status = statusMessage,
                         sources = preparedSources,
                         total = initialTotal,
+                        title = if (presetProject != null) "${moviePreset?.title} 영화" else it.title,
                         clipLength = length,
                         photoClipLength = photoLength,
                         format = TrailerFormat.ORIGINAL,
                         orderMode = "촬영순",
                         busy = false,
                         isMusicOverlayMode = isMusicOverlayMode,
-                        musicTrack = initialMusicTrack,
+                        musicTrack = initialMusicTrack ?: presetTrack,
                         musicPolicy = initialMusicPolicy,
                         musicFitCount = initialMusicFitCount,
                         awaitingInitialSettings = true,
@@ -5885,7 +5947,11 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                         highlightAnalyzed = !isMusicOverlayMode,
                     ).let { prepared ->
                         prepared.copy(
-                            editor = EditorProject.fromPlan(prepared.autoPlanScenes(), autoPlan = true),
+                            editor = if (preparedSources.all { it.isAiShot }) {
+                                EditorProject(preparedSources.mapIndexed { index, source -> source.swingScene(index.toLong() + 1L) }, autoPlan = false)
+                            } else presetProject ?: EditorProject.fromPlan(prepared.autoPlanScenes(), autoPlan = true).let { editor ->
+                                if (moviePreset == MoviePresetChoice.LIFE) editor.copy(photoGroupInterval = 3) else editor
+                            },
                             draftId = prepared.draftId ?: UUID.randomUUID().toString(),
                             revision = prepared.revision + 1,
                         )
@@ -5922,6 +5988,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         val validOutput = session.output?.takeIf { it.exists() && it.length() > 0 }
         return TrailerDraft(
             id = draftId,
+            isTrailerPreview = session.isTrailerPreview,
             isMusicOverlayMode = session.isMusicOverlayMode,
             directory = session.directory,
             sources = session.sources,
@@ -5971,7 +6038,14 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         val key = draft.directory.absolutePath
         if (capture < (editorClosedCaptures[key] ?: Long.MIN_VALUE)) return@synchronized false
         if (capture < (editorWrittenCaptures[key] ?: Long.MIN_VALUE)) return@synchronized true
-        TrailerDraftStore.saveDraft(draft).also { saved -> if (saved) editorWrittenCaptures[key] = capture }
+        TrailerDraftStore.saveDraft(draft).also { saved ->
+            if (saved) {
+                editorWrittenCaptures[key] = capture
+                draft.sources.filter { it.isAiShot && it.file.isFile }.forEach { source ->
+                    source.originKey?.let(acceptedAiShotFiles::remove)?.delete()
+                }
+            }
+        }
     }
 
     /** Debounced autosave of the CURRENT project with saving/saved/failed state. */
@@ -6010,11 +6084,15 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
      * Applies one editor action atomically: [transform] must be pure. The prior state goes to undo history, the
      * revision is bumped and an autosave is scheduled. Returns false when nothing changed.
      */
-    private fun editProject(allowBusy: Boolean = false, transform: (TrailerSession) -> TrailerSession?): Boolean {
+    internal fun ownsMovieEdit(owner: MovieEditOwner): Boolean =
+        _state.value.let { !it.trailerMinimized && it.trailer?.let(owner::matches) == true }
+
+    private fun editProject(allowBusy: Boolean = false, owner: MovieEditOwner? = null, transform: (TrailerSession) -> TrailerSession?): Boolean {
         var before: EditorSnapshot? = null
         var directory: File? = null
         _state.update { current ->
             val live = current.trailer ?: return@update current
+            if (owner != null && (current.trailerMinimized || !owner.matches(live))) return@update current
             if (!live.prepared || live.editor == null || (!allowBusy && live.busy)) return@update current
             val updated = transform(live) ?: return@update current
             val snapshot = live.editorSnapshot()
@@ -6051,6 +6129,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
     }
 
     private fun TrailerSession.defaultSceneFor(source: TrailerSource, key: Long): EditorScene {
+        if (source.isAiShot) return source.swingScene(key)
         val (start, length) = when {
             source.isImage -> 0.0 to if (isMusicOverlayMode) 1.0 else source.weightedPhotoLength(clipLength)
             isMusicOverlayMode -> 0.0 to source.duration
@@ -6062,7 +6141,8 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         val (safeStart, safeLength) = clampSceneWindow(source, start, length)
         val recommended = if (source.isImage || isMusicOverlayMode) null else recommendTrailerPlan(listOf(source))?.scenes?.firstOrNull()
         val keepsPlan = recommended != null && kotlin.math.abs(recommended.start - safeStart) < 1e-6
-        return EditorScene(key, source.id, safeStart, safeLength, actionStart = recommended?.actionStart.takeIf { keepsPlan }, actionEnd = recommended?.actionEnd.takeIf { keepsPlan })
+        val scene = EditorScene(key, source.id, safeStart, safeLength, actionStart = recommended?.actionStart.takeIf { keepsPlan }, actionEnd = recommended?.actionEnd.takeIf { keepsPlan })
+        return editor?.defaultSceneSeconds?.let { scene.withProjectClipDefault(source, it) } ?: scene
     }
 
     fun editorMoveScene(key: Long, delta: Int) {
@@ -6191,6 +6271,23 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         }
     }
 
+    fun editorSetExactSceneDuration(key: Long, seconds: Double) {
+        if (!seconds.isFinite() || seconds <= 0) return
+        val session = _state.value.trailer ?: return
+        val scene = session.editor?.scene(key) ?: return
+        val source = session.sources.find { it.id == scene.sourceId } ?: return
+        val rate = scene.adjustments?.rate?.takeIf { it in 0.25..4.0 } ?: 1.0
+        val desired = seconds * rate
+        val start = if(source.isImage) 0.0 else minOf(scene.start, (source.duration - desired).coerceAtLeast(0.0))
+        val (_, valid) = clampSceneWindow(source,start,desired)
+        editorTrimScene(key,start,valid)
+        if (kotlin.math.abs(valid-desired) > 0.001) {
+            val actual = valid / rate
+            val reason = if(source.isImage) "사진 표시 범위" else "원본 길이와 재생 속도"
+            _state.update { it.copy(message = "$reason 안에서 가능한 길이는 ${"%.2f".format(actual)}초입니다.") }
+        }
+    }
+
     fun editorTrimScene(key: Long, start: Double, length: Double) {
         editProject { session ->
             val project = session.editor ?: return@editProject null
@@ -6206,52 +6303,11 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                     actionEnd = null,
                     manual = it.manual.with(ManualField.TIMING),
                 ) else it
-            })
+            })?.let { changed -> changed.copy(editor=changed.editor?.copy(budgetTarget=null)) }
         }
     }
 
-    /** Marks selected photo scenes Important / Normal; mixed selection only changes photos. */
-    fun editorSetPhotosImportant(sceneKeys: Set<Long>, important: Boolean) {
-        if (sceneKeys.isEmpty()) return
-        editProject { session ->
-            val project = session.editor ?: return@editProject null
-            val targetScenes = project.scenes.filter { it.key in sceneKeys }
-            val targetSourceIds = targetScenes.map { it.sourceId }.toSet()
-            val photoSourceIds = session.sources.filter { it.id in targetSourceIds && it.isImage }.map { it.id }.toSet()
-            if (photoSourceIds.isEmpty()) return@editProject null
 
-            val newSources = session.sources.map {
-                if (it.id in photoSourceIds) it.copy(isImportant = important) else it
-            }
-
-            if (project.autoPlan) {
-                session.copy(sources = newSources).withRegeneratedPlan()
-            } else {
-                val sourcesById = newSources.associateBy { it.id }
-                val updatedScenes = project.scenes.map { scene ->
-                    if (scene.sourceId in photoSourceIds) {
-                        val src = sourcesById[scene.sourceId]
-                        if (src != null) {
-                            val targetLen = src.weightedPhotoLength(session.clipLength)
-                            val (safeStart, safeLen) = clampSceneWindow(src, scene.start, targetLen)
-                            scene.copy(start = safeStart, length = safeLen)
-                        } else scene
-                    } else scene
-                }
-                val (finalScenes, actualTotal) = if (session.isMusicOverlayMode && session.musicPolicy == TrailerMusicPolicy.FIT_MUSIC_LENGTH && session.musicTrack != null) {
-                    redistributeManualTotal(project.copy(scenes = updatedScenes), newSources, session.total)
-                } else {
-                    val p = project.copy(scenes = updatedScenes)
-                    updatedScenes to p.bodyDuration()
-                }
-                session.copy(
-                    sources = newSources,
-                    total = actualTotal,
-                    editor = project.copy(scenes = finalScenes, autoPlan = false),
-                )
-            }
-        }
-    }
 
     fun editorTrimScenes(keys: Set<Long>, start: Double, length: Double) {
         if (keys.isEmpty()) return
@@ -6390,13 +6446,22 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
             live.withManualScenes(project.scenes.map { if (it.key == key) edited.copy(manual = it.manual.plus(fields)) else it })
         }
 
-    fun editorSetSceneProtected(keys: Set<Long>, isProtected: Boolean) {
-        if (keys.isEmpty()) return
+    fun editorChoosePhotoGroup(keys: Set<Long>, included: Set<Long>, automatic: Boolean = false, interval: Int? = null) {
+        if (keys.isEmpty() || included.isEmpty() || !keys.containsAll(included)) return
         editProject { session ->
             val project = session.editor ?: return@editProject null
-            if (project.scenes.none { it.key in keys }) return@editProject null
-            val updated = setAutomationProtected(isProtected, keys, project.scenes)
-            session.withManualScenes(updated)
+            val photos = session.sources.filter { it.isImage }.map { it.id }.toSet()
+            val matches = project.scenes.filter { it.key in keys && it.sourceId in photos }
+            if (matches.size != keys.size) return@editProject null
+            val updated=project.scenes.map { scene ->
+                when {
+                    scene.key !in keys -> scene
+                    automatic && (scene.manual != ManualFields.NONE) -> scene
+                    automatic -> scene.copy(excluded = scene.key !in included)
+                    else -> scene.copy(excluded = scene.key !in included, manual = scene.manual.with(ManualField.EXCLUSION))
+                }
+            }
+            session.copy(editor=project.copy(scenes=updated,autoPlan=false,photoGroupInterval=interval?.coerceIn(1,20) ?: project.photoGroupInterval))
         }
     }
 
@@ -6465,7 +6530,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
             if (targetScenes.isEmpty()) return@editProject null
             val sourcesById = session.sources.associateBy { it.id }
             val updated = project.scenes.map { scene ->
-                if (scene.key !in keys || scene.automationProtected) scene
+                if (scene.key !in keys) scene
                 else {
                     val source = sourcesById[scene.sourceId] ?: return@map scene
                     val rec = recommendTrailerPlan(listOf(source), explicitClip = session.clipLength)?.scenes?.firstOrNull()
@@ -6513,8 +6578,108 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         }
     }
 
+    internal fun editorSetMovieMarks(owner: MovieEditOwner, mark: SceneCaption?, logo: MovieLogo?) {
+        val text = mark?.normalizedOrNull()
+        editProject(owner = owner) { session ->
+            val project = session.editor ?: return@editProject null
+            if (project.personalMark == text && project.logoMark == logo) null
+            else session.copy(editor = project.copy(personalMark = text, logoMark = logo))
+        }
+    }
+
+    fun editorSetPersonalMark(mark: SceneCaption?) {
+        editProject { session ->
+            val project = session.editor ?: return@editProject null
+            val normalized = mark?.normalizedOrNull()
+            if (project.personalMark == normalized) null else session.copy(editor = project.copy(personalMark = normalized))
+        }
+    }
+
     fun editorSetAutoDucking(enabled: Boolean) {
         editProject { it.copy(autoDucking = enabled) }
+    }
+
+    suspend fun editorChooseMotionPhoto(source: TrailerSource, uri: Uri, toVideo: Boolean) {
+        replaceMotionPictures(listOf(source to uri), toVideo, all = false)
+    }
+
+    suspend fun editorChooseAllMotionPictures(toVideo: Boolean): Int {
+        val session = _state.value.trailer ?: return 0
+        val project = session.editor ?: return 0
+        val locked = project.scenes.filter { it.manual != ManualFields.NONE }.map { it.sourceId }.toSet()
+        val pairs = mutableListOf<Pair<TrailerSource, Uri>>()
+        for (source in session.sources) {
+            if (source.id in locked) continue
+            val uri = TrailerMotionChoice.originalUri(source) ?: continue
+            if (TrailerMotionChoice.available(application,uri)) pairs += source to uri
+        }
+        if (_state.value.trailer?.let { it.directory == session.directory && it.revision == session.revision } != true)
+            error("작품이 바뀌었습니다. 현재 작품에서 다시 선택해 주세요.")
+        return replaceMotionPictures(pairs, toVideo, all = true)
+    }
+
+    private suspend fun replaceMotionPictures(pairs: List<Pair<TrailerSource, Uri>>, toVideo: Boolean, all: Boolean): Int {
+        val initial = _state.value.trailer ?: return 0
+        val originalScope = PrivacyMode.isActive
+        if (initial.busy || initial.export?.running == true) return 0
+        val choice = if (toVideo) "video" else "still"
+        val stagedFiles = mutableListOf<File>()
+        val replacements = mutableMapOf<Int, TrailerSource>()
+        var committed = false
+        try {
+            for ((source, uri) in pairs) {
+                if (source.motionChoice == choice || initial.sources.none { it.id == source.id && it.file == source.file }) continue
+                val extension = if (toVideo) "mp4" else TrailerMotionChoice.stillExtension(application, uri)
+                val staged = File.createTempFile("live-", ".$extension", initial.directory)
+                stagedFiles += staged
+                TrailerMotionChoice.copy(application, uri, toVideo, staged)
+                val name = source.name.substringBeforeLast('.', source.name) + "." + extension
+                val decoded = decodeStagedTrailerFile(staged, name, !toVideo, source.captureTimeMillis)
+                    ?: error("원본 사진이나 동영상을 열 수 없습니다.")
+                val (metadata, thumbnail, _) = decoded
+                val duration = metadata.first
+                val analysis = if (toVideo) AudioAnalysisService.analyze(application, Uri.fromFile(staged), duration, 192)
+                    else AudioAnalysisResult(emptyList(), 0.0, peakTimesSeconds = emptyList(),
+                        audioAvailability = ClipAudioAvailability.NoTrack, highlightSource = ClipHighlightSource.Fallback)
+                replacements[source.id] = source.copy(name=name,file=staged,duration=duration,width=metadata.second,
+                    height=metadata.third,analysis=analysis,thumbnail=thumbnail,isImage=!toVideo,motionChoice=choice)
+            }
+            if (replacements.isEmpty()) return 0
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            committed = editProject { live ->
+                val project = live.editor ?: return@editProject null
+                if (live.directory != initial.directory || live.revision != initial.revision || originalScope != PrivacyMode.isActive) return@editProject null
+                val updated = project.scenes.map { scene ->
+                    val replacement = replacements[scene.sourceId]
+                    if (replacement == null || !toVideo || scene.start + scene.length <= replacement.duration + 0.001) scene
+                    else {
+                        require(!scene.timingProtected && (scene.actionEnd ?: 0.0) <= replacement.duration) {
+                            "원본 동영상이 선택한 구간보다 짧습니다. 장면 길이를 확인하세요."
+                        }
+                        val start = minOf(scene.start, (replacement.duration-scene.length).coerceAtLeast(0.0))
+                        scene.copy(start=start,length=minOf(scene.length,replacement.duration-start))
+                    }
+                }
+                live.copy(sources=live.sources.map { replacements[it.id] ?: it },editor=project.copy(scenes=updated,autoPlan=if(all) false else project.autoPlan))
+            }
+            check(committed) { "작품이 바뀌었습니다. 다시 선택해 주세요." }
+            return replacements.size
+        } finally {
+            if (!committed) stagedFiles.forEach { it.delete() }
+        }
+    }
+
+    fun editorSetVideoBatch(mode: VideoBatchMode): Boolean = editProject { session ->
+        val project = session.editor ?: return@editProject null
+        val changed = applyVideoBatch(project,session.sources,session.clipLength,mode) ?: return@editProject null
+        session.copy(editor=changed)
+    }
+
+    fun editorSetMusicFades(fadeIn: Boolean, fadeOut: Boolean) {
+        editProject { session ->
+            val track = session.musicTrack ?: return@editProject null
+            session.copy(musicTrack = track.copy(fadeIn = fadeIn, fadeOut = fadeOut))
+        }
     }
 
     /** Explicit user choice (select, replace or remove): this is the only path that discards an unavailable stored music choice. */
@@ -6549,8 +6714,9 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         }
     }
 
-    fun editorSetIntroCard(card: TrailerTitleCard) {
+    internal fun editorSetIntroCard(card: TrailerTitleCard, owner: MovieEditOwner? = null) {
         val session = _state.value.trailer ?: return
+        if (owner != null && !ownsMovieEdit(owner)) return
         val project = session.editor ?: return
         val clamped = card.clamped()
         if (project.introCard == clamped) return
@@ -6566,7 +6732,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
             }
         }
 
-        editProject { s ->
+        editProject(owner = owner) { s ->
             val p = s.editor ?: return@editProject null
             val updated = s.copy(editor = p.copy(introCard = clamped))
             val timingChanged = p.introCard.enabled != clamped.enabled || (clamped.enabled && p.introCard.clampedDuration() != clamped.clampedDuration())
@@ -6581,8 +6747,9 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         }
     }
 
-    fun editorSetOutroCard(card: TrailerTitleCard) {
+    internal fun editorSetOutroCard(card: TrailerTitleCard, owner: MovieEditOwner? = null) {
         val session = _state.value.trailer ?: return
+        if (owner != null && !ownsMovieEdit(owner)) return
         val project = session.editor ?: return
         val clamped = card.clamped()
         if (project.outroCard == clamped) return
@@ -6598,7 +6765,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
             }
         }
 
-        editProject { s ->
+        editProject(owner = owner) { s ->
             val p = s.editor ?: return@editProject null
             val updated = s.copy(editor = p.copy(outroCard = clamped))
             val timingChanged = p.outroCard.enabled != clamped.enabled || (clamped.enabled && p.outroCard.clampedDuration() != clamped.clampedDuration())
@@ -6764,9 +6931,9 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
     }
 
     /** Explicit one-time choice from the export prompt: render without the unavailable music; the stored choice stays saved. */
-    fun exportEditorProjectWithoutUnavailableMusic(onStarted: (() -> Unit)? = null) {
+    fun exportEditorProjectWithoutUnavailableMusic(saveToPhoneHard: Boolean = false, onStarted: (() -> Unit)? = null) {
         dismissMusicExportPrompt()
-        exportEditorProjectInternal(skipUnavailableMusic = true, onStarted = onStarted)
+        exportEditorProjectInternal(skipUnavailableMusic = true, saveToPhoneHard = saveToPhoneHard, onStarted = onStarted)
     }
 
     /**
@@ -6774,38 +6941,33 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
      * recommendation; manual projects keep their scenes. Either way protected actions stay whole and less important whole scenes
      * leave when they do not fit (and come back when the total grows). A total that cannot hold one whole scene changes nothing.
      */
-    fun editorSetPlanTotal(total: Double) {
-        if (replanWaitsForAnalysis(_state.value.trailer?.editor?.autoPlan == true)) return
-        var refused: String? = null
-        editProject { session ->
-            if (!total.isFinite() || total <= 0.0) return@editProject null
-            val project = session.editor ?: return@editProject null
-            val body = total - session.cardDuration
-            if (project.autoPlan) {
-                session.copy(
-                    total = body.coerceIn(1.0, 7200.0),
-                    musicPolicy = if (session.musicTrack != null) TrailerMusicPolicy.SINGLE else session.musicPolicy,
-                    editor = project.copy(budgetTarget = total),
-                ).regeneratedPlanOrNull() ?: run {
-                    val seed = recommendTrailerPlan(session.sources, explicitClip = session.clipLength)?.scenes
-                    refused = budgetTooShortMessage(seed?.let { EditorProject.fromPlan(it) } ?: project, session.sources, session.cardDuration)
-                    null
-                }
-            } else {
-                val fit = fitEditorToBudget(project, session.sources, body) ?: run {
-                    refused = budgetTooShortMessage(project, session.sources, session.cardDuration)
-                    return@editProject null
-                }
-                session.copy(
-                    total = fit.total,
-                    musicPolicy = if (session.musicTrack != null) TrailerMusicPolicy.SINGLE else session.musicPolicy,
-                    editor = fit.project.copy(autoPlan = false, budgetTarget = total),
-                    status = budgetFitStatus(fit, session.cardDuration) ?: session.status,
-                )
-            }
-        }
-        refused?.let { message -> _state.update { it.copy(message = message) } }
+    fun editorSetDraftDuration(requested: Double) {
+        val session = _state.value.trailer ?: return
+        planDraftDuration(session, requested)?.let(::applyDraftDuration)
     }
+
+    internal fun applyDraftDuration(plan: DraftDurationPlan): Boolean {
+        if (!plan.changed) return false
+        return editProject(owner = plan.owner) { live ->
+            if (live.revision != plan.revision || live.export?.running == true || live.editorSnapshot() != plan.original) null
+            else live.applyEditorSnapshot(plan.result)
+        }
+    }
+
+    internal fun applyProjectClipDefault(owner: MovieEditOwner, revision: Long, seconds: Double): Boolean =
+        editProject(owner = owner) { session ->
+            if (session.revision != revision) return@editProject null
+            val change = session.clipDefaultChange(seconds) ?: return@editProject null
+            if (change.project == session.editor || (change.project.totalDuration > MAX_TRAILER_TOTAL_SECONDS && change.project.totalDuration > session.totalDuration)) return@editProject null
+            session.copy(editor = change.project, clipLength = seconds, photoClipLength = seconds, total = change.project.bodyDuration())
+        }
+
+    internal fun applySingleSceneTime(owner: MovieEditOwner, revision: Long, key: Long, seconds: Double): Boolean =
+        editProject(owner = owner) { session ->
+            if (session.revision != revision) return@editProject null
+            val next = session.singleSceneTime(key, seconds) ?: return@editProject null
+            if (next == session.editor || (next.totalDuration > MAX_TRAILER_TOTAL_SECONDS && next.totalDuration > session.totalDuration)) null else session.copy(editor = next, total = next.bodyDuration())
+        }
 
     /** [recommended] = the 추천 button (protection-aware); every other choice (numbers, −/+, slider) is applied exactly. */
     fun editorSetPlanClipLength(length: Double, recommended: Boolean = false) {
@@ -6896,20 +7058,11 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         }
     }
 
-    /** Explicitly replaces manual scenes with a fresh recommendation (undoable). */
+    /** Recalculate only automatic cuts in the current draft as one undoable edit. */
     fun editorResetToAutoPlan() {
         if (replanWaitsForAnalysis(true)) return
-        editProject { session ->
-            session.editor ?: return@editProject null
-            val defaults = if (session.isMusicOverlayMode) null else recommendedTrailerDefaults(session.sources)
-            val base = if (defaults != null) session.copy(
-                clipLength = defaults.clipLength,
-                total = defaults.total,
-                photoClipLength = defaultPhotoClipLength(defaults.clipLength, session.hasVideos),
-            ) else session
-            // Same protected full-recommendation / music-budget path as every other automatic re-plan (anchors kept, no tail cut).
-            base.withRegeneratedPlan()
-        }
+        val changed = editProject { it.reapplyingDraftRecommendation() }
+        if (!changed) _state.update { it.copy(message = "현재 초안이 추천과 같습니다. 직접 고친 항목을 유지했습니다.") }
     }
 
     fun editorRename(title: String) {
@@ -7134,7 +7287,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                 sources = analysedSources.filter { candidate -> candidate.id == newSource.id || session.sources.any { it.id == candidate.id } },
                 originPrivate = session.originPrivate || addPrivate,
             )
-            if (project.autoPlan && !session.isMusicOverlayMode) {
+            if (project.autoPlan && project.defaultSceneSeconds == null && !session.isMusicOverlayMode && !newSource.isAiShot) {
                 val defaults = recommendedTrailerDefaults(withSources.sources)
                 withSources.copy(
                     clipLength = defaults.clipLength,
@@ -7142,9 +7295,10 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                     photoClipLength = defaultPhotoClipLength(defaults.clipLength, withSources.hasVideos),
                 ).withRegeneratedPlan()
             } else {
-                val scene = withSources.defaultSceneFor(newSource, project.nextKey)
+                val scene = if (newSource.isAiShot) newSource.swingScene(project.nextKey) else withSources.defaultSceneFor(newSource, project.nextKey)
                 val insertAt = anchor?.let { key -> project.scenes.indexOfFirst { it.key == key }.takeIf { it >= 0 }?.plus(1) } ?: project.scenes.size
                 withSources.copy(editor = project.copy(
+                    autoPlan = false,
                     scenes = project.scenes.toMutableList().apply { add(insertAt, scene) },
                     nextKey = project.nextKey + 1,
                 ))
@@ -7164,9 +7318,9 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
      * project only). A failed save marks the draft FAILED and renders nothing. Editing continues; the running
      * composition is never mutated, and a later edit simply makes the result outdated (next export reflects it).
      */
-    fun exportEditorProject(onStarted: (() -> Unit)? = null) = exportEditorProjectInternal(skipUnavailableMusic = false, onStarted = onStarted)
+    fun exportEditorProject(saveToPhoneHard: Boolean = false, onStarted: (() -> Unit)? = null) = exportEditorProjectInternal(skipUnavailableMusic = false, saveToPhoneHard = saveToPhoneHard, onStarted = onStarted)
 
-    private fun exportEditorProjectInternal(skipUnavailableMusic: Boolean, onStarted: (() -> Unit)? = null) {
+    private fun exportEditorProjectInternal(skipUnavailableMusic: Boolean, saveToPhoneHard: Boolean, onStarted: (() -> Unit)? = null) {
         val session = _state.value.trailer ?: return
         if (!session.prepared || session.busy || session.export?.running == true) return
         val scenes = session.scenes
@@ -7233,8 +7387,11 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                     introCard = session.editor?.introCard?.takeIf { it.enabled },
                     outroCard = session.editor?.outroCard?.takeIf { it.enabled },
                     cardBackgroundSources = (session.scenes.map { it.source } + session.sources).distinctBy { it.id },
-                    voiceovers = session.editor?.voiceovers.orEmpty(),
+                    voiceovers = session.editor?.voiceoversForPlayback().orEmpty(),
+                    personalMark = session.editor?.personalMark,
+                    logoMark = session.editor?.logoMark,
                     projectDirectory = directory,
+                    requestedMovieSeconds = session.totalDuration.takeIf { session.editor?.exactMovieTiming == true },
                     onSuccess = { recovered, excluded ->
                         exportRecoveredScenes = recovered
                         exportExcludedScenes = excluded
@@ -7272,6 +7429,12 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                     withContext(Dispatchers.IO) { previous.delete() }
                 }
                 updateTrailer(directory) { it.copy(saveState = if (saved) it.saveState else EditorSaveState.FAILED) }
+                val current = _state.value.trailer
+                if (saveToPhoneHard && saved && exportExcludedScenes == 0 && editorExportJob === self &&
+                    current?.directory == directory && current.revision == revision && current.output == output
+                ) {
+                    saveTrailer()
+                }
             } catch (cancelled: CancellationException) {
                 if (!published) withContext(NonCancellable + Dispatchers.IO) { output.delete() }
                 throw cancelled
@@ -7435,7 +7598,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
             try {
                 withContext(Dispatchers.IO) {
                     val record = output.inputStream().buffered().use {
-                        inboxStore.import("${trailerTimestampName(session.isMusicOverlayMode)}.mp4", "video/mp4", it, isPrivate = session.originPrivate)
+                        inboxStore.import("${trailerTimestampName(session.isMusicOverlayMode, trailerPreview = session.isTrailerPreview)}.mp4", "video/mp4", it, isPrivate = session.originPrivate)
                     }
                     // 다시 열었을 때 같은 완성본을 또 저장하지 않도록, 저장한 완성본 리비전·폰하드 레코드 ID·완성본 파일 이름을 편집본 폴더에 남긴다.
                     session.outputRevision?.let { revision ->
@@ -7491,13 +7654,14 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                         posterFile = poster,
                         sourceDraftId = session.draftId,
                         isPrivate = session.originPrivate,
+                        inFinishedLibrary = true,
                     )
                 }
                 refreshCollections()
                 updateTrailer(directory) { it.copy(busy = false) }
                 _state.value.trailer?.takeIf { it.directory == directory }?.let { scheduleEditorAutosave(directory, immediate = true) }
                 _state.update {
-                    it.copy(message = if (saved != null) "‘${saved.title}’을(를) 컬렉션에 추가했습니다. 편집 중인 프로젝트는 그대로 유지됩니다." else "컬렉션 저장에 실패했습니다. 저장 공간을 확인해 주세요.")
+                    if (PrivacyMode.isVisible(session.originPrivate)) it.copy(message = if (saved != null) "‘${saved.title}’을(를) 완성 영화 보관함에 담았습니다." else "보관하지 못했습니다. 저장 공간을 확인해 주세요.") else it
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -7613,7 +7777,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                 if (wasRunning) running?.invokeOnCompletion { TrailerDraftStore.safeDeletePrivateTrailerDirectory(session.directory) }
                 else TrailerDraftStore.safeDeletePrivateTrailerDirectory(session.directory)
             }
-            val cancelMsg = if (session.isMusicOverlayMode) "뮤직비디오가 취소되었습니다." else "예고편 만들기가 취소되었습니다."
+            val cancelMsg = if (session.isMusicOverlayMode) "뮤직비디오가 취소되었습니다." else "영상 만들기가 취소되었습니다."
             _state.update {
                 it.copy(
                     trailer = null,
@@ -7667,14 +7831,32 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
      * 이 편집본의 현재 완성본(같은 리비전, 같은 렌더 파일 이름)이 폰하드에 저장됐고 그 레코드가 아직 있을 때만 true.
      * 같은 리비전을 다시 렌더하면 파일 이름이 바뀌므로 저장 전 상태가 된다. 파일 이름이 없는 예전 영수증은 저장 전으로 본다.
      */
-    private fun phoneHardSaveReceiptMatches(draft: TrailerDraft): Boolean = runCatching {
-        val revision = draft.outputRevision ?: return@runCatching false
-        val outputName = draft.output?.name ?: return@runCatching false
-        val lines = File(draft.directory, PHONEHARD_SAVE_RECEIPT).takeIf { it.isFile }?.readLines() ?: return@runCatching false
-        val savedId = UUID.fromString(lines.getOrNull(1)?.trim() ?: return@runCatching false)
-        lines.getOrNull(0)?.trim()?.toLongOrNull() == revision && lines.getOrNull(2)?.trim() == outputName &&
-            inboxStore.records().any { it.id == savedId }
-    }.getOrDefault(false)
+    private fun savedMovieRecordId(directory: File, revision: Long?, output: File?): UUID? = runCatching {
+        if (revision == null || output == null) return null
+        val receipt = File(directory, PHONEHARD_SAVE_RECEIPT)
+        val lines = receipt.takeIf(File::isFile)?.readLines() ?: return null
+        if (lines.getOrNull(0)?.trim()?.toLongOrNull() != revision || lines.getOrNull(2)?.trim() != output.name) return null
+        UUID.fromString(lines.getOrNull(1)?.trim())
+    }.getOrNull()
+
+    private fun phoneHardSaveReceiptMatches(draft: TrailerDraft): Boolean {
+        val id = savedMovieRecordId(draft.directory, draft.outputRevision, draft.output) ?: return false
+        return inboxStore.records().any { it.id == id }
+    }
+
+    internal fun openSavedMovie(owner: MovieEditOwner) {
+        val session = _state.value.trailer ?: return
+        if (!ownsMovieEdit(owner) || !session.saved || session.outputRevision != session.revision) return
+        val id = savedMovieRecordId(session.directory, session.revision, session.output)
+        val item = if (id == null) null else runCatching {
+            inboxStore.records().firstOrNull { it.id == id }?.let(::inboxDisplayItem)?.takeIf { it.file.isFile }
+        }.getOrNull()
+        if (item == null) {
+            updateTrailer(session.directory) { it.copy(error = "현재 보이는 폰하드에서 저장 파일을 찾을 수 없습니다. 편집본은 보관되어 있습니다.") }
+            return
+        }
+        prepareLocalPreview(listOf(item.asPreviewItem()), listOf(item.file), 0)
+    }
 
     fun resumeTrailerDraft(requested: TrailerDraft) {
         // The list a user tapped may predate a migration: always open the latest stored record.
@@ -7721,11 +7903,12 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
             format = draft.format,
             output = availableOutput,
             busy = false,
-            status = if (availableOutput != null) "예고편을 불러왔습니다." else "편집을 이어갑니다.",
+            status = if (availableOutput != null) "완성 영상을 불러왔습니다." else "편집을 이어갑니다.",
             progress = null,
             error = null,
             saved = availableOutput != null && phoneHardSaveReceiptMatches(draft),
             isMusicOverlayMode = draft.isMusicOverlayMode,
+            isTrailerPreview = draft.isTrailerPreview,
             musicTrack = draft.musicTrack?.takeIf { musicAvailable == true },
             // Kept, displayed as unavailable and saved back unchanged until the user reconnects, replaces or removes it.
             unavailableMusic = draft.musicTrack?.takeIf { musicAvailable == false },
@@ -7913,7 +8096,8 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
      */
     fun exitToMainRoot() {
         val root = _state.value.activeMainTab.takeIf {
-            it == MainNavigationDestination.FINDER || it == MainNavigationDestination.VIDEO
+            it == MainNavigationDestination.FINDER || it == MainNavigationDestination.VIDEO ||
+                (it == MainNavigationDestination.HOME && (_state.value.screen as? Screen.LocalPhotoLibrary)?.homeSelectionId != null)
         } ?: MainNavigationDestination.FINDER
         stopInlineAudio()
         clearFolderActionSize()
@@ -7987,6 +8171,11 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
     }
 
     /** Explicit 미디어 고르기 entry of the 영상 hub: the only way from the hub into the existing media picker / editor path. */
+    fun chooseMoviePreset(preset: MoviePresetChoice, fromHome: Boolean = false) = show(
+        Screen.LocalPhotoLibrary(LocalMediaEditIntent.TRAILER, moviePreset = preset,
+            homeSelectionId = if (fromHome) UUID.randomUUID().toString() else null)
+    )
+
     fun chooseMediaForVideo() = show(Screen.LocalPhotoLibrary(LocalMediaEditIntent.TRAILER))
 
     // ---- 작업대 (workbench): pockets of REFERENCES ----------------------------------------------------------------
@@ -9385,6 +9574,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
     private fun copyLegacyCollectionsToPhoneHard(): Triple<Int, List<String>, Boolean> {
         // 비공개를 포함한 전체 기록: 모드와 관계없이 옮기고, 각 사본은 원래 비공개 표시를 그대로 갖는다.
         val pending = DurableCollectionStore.getAllItems()
+            .filterNot { it.inFinishedLibrary }
             .map { item -> item to legacyCollectionSourceId(item) }
             .distinctBy { it.second }
             .filter { (_, sourceId) -> !legacyCollectionReceipts.contains("src:$sourceId") }
@@ -9503,8 +9693,8 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         refreshCollections()
     }
 
-    fun renameCollectionVideo(id: String, newTitle: String) {
-        DurableCollectionStore.rename(id, newTitle)
+    fun renameCollectionVideo(id: String, newTitle: String, memo: String? = null) {
+        DurableCollectionStore.rename(id, newTitle, memo)
         refreshCollections()
     }
 
@@ -9745,11 +9935,13 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                         throw failure
                     }
                     
+                    var hasVideo = false
                     var durationSec = 0.0
                     var posterFile: File? = null
                     val retriever = MediaMetadataRetriever()
                     try {
                         retriever.setDataSource(tempVideo.absolutePath)
+                        hasVideo = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes"
                         durationSec = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toDoubleOrNull()?.div(1000.0) ?: 0.0
                         val frame = retriever.getFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                         if (frame != null) {
@@ -9764,6 +9956,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
 
                     // The store keeps its own permanent copy; the temporary import staging files are this call's own.
                     try {
+                        check(hasVideo && durationSec.isFinite() && durationSec > 0) { "재생 가능한 영상 트랙을 확인하지 못했습니다." }
                         DurableCollectionStore.addVideo(
                             title = cleanTitle,
                             exportedFile = tempVideo,
@@ -9771,6 +9964,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                             posterFile = posterFile,
                             sourceUri = uri.toString(),
                             isPrivate = jobPrivate,
+                            inFinishedLibrary = true,
                         ) ?: error("컬렉션에 저장하지 못했습니다. 저장 공간을 확인해 주세요.")
                     } finally {
                         tempVideo.delete()
@@ -9781,17 +9975,42 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
             _state.update { it.copy(isBusy = false) }
             result.onSuccess { item ->
                 refreshCollections()
-                _state.update { it.copy(message = "‘${item.title}’을(를) 컬렉션에 추가했습니다 (앱 보관).") }
+                if (PrivacyMode.isVisible(jobPrivate)) _state.update { it.copy(message = "‘${item.title}’을(를) 완성 영화 보관함에 담았습니다.") }
             }.onFailure { error ->
                 _state.update { it.copy(message = error.message ?: "영상을 가져오지 못했습니다.") }
             }
         }
     }
 
-    /**
-     * 예전 '컬렉션에 추가' 진입점. 컬렉션 기능은 없어졌으므로 컬렉션 기록을 만들지 않고, 고른 항목을 기존 폰하드 복사
-     * ([copyLocalMediaToInbox], 폰하드 맨 위 폴더·지금 모드의 비공개 분류)로 실제로 복사한다.
-     */
+    fun stageGalleryMovies(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        show(Screen.FinishedMovies)
+        stageFinishedMovieImport(uris.map { it to null })
+    }
+
+    fun stageFinishedMovieImport(picked: List<Pair<Uri, Int?>>) {
+        if (_state.value.screen != Screen.FinishedMovies || picked.isEmpty()) return
+        val entries = mutableListOf<PendingImportEntry>()
+        for ((uri, flags) in picked.distinctBy { it.first }) {
+            val name = queryName(uri) ?: uri.lastPathSegment?.substringAfterLast('/').orEmpty()
+            val mime = runCatching { application.contentResolver.getType(uri) }.getOrNull()
+            if (uri.scheme != "content" || !(mime?.startsWith("video/") == true ||
+                    (mime == null && name.substringAfterLast('.').lowercase() in setOf("mp4","mov","m4v","webm","mkv","3gp")))) {
+                _state.update { it.copy(message = "완성 영화에는 동영상만 담을 수 있습니다. 사진을 선택에서 빼 주세요.") }
+                return
+            }
+            val grant = flags ?: 0
+            val read = if (grant and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) grant and Intent.FLAG_GRANT_READ_URI_PERMISSION else 0
+            val blocker = if (read != 0 || DurableCollectionStore.hasPersistedReadGrant(uri.toString())) null else "기기가 장기 읽기 권한을 제공하지 않았습니다."
+            val size = runCatching { application.contentResolver.query(uri,arrayOf(android.provider.OpenableColumns.SIZE),null,null,null)?.use {
+                if(it.moveToFirst() && !it.isNull(0)) it.getLong(0) else 0L
+            } }.getOrNull() ?: 0L
+            entries += PendingImportEntry(uri.toString(),name.substringBeforeLast('.').ifBlank { "완성 영화" },size,read,blocker)
+        }
+        _state.update { it.copy(pendingCollectionImport = PendingCollectionImport(entries)) }
+    }
+
+    // Earlier routes keep their existing PhoneHard copy behavior.
     fun stageCollectionImport(picked: List<Pair<Uri, Int?>>) {
         if (picked.isEmpty()) return
         copyLocalMediaToInbox(picked.map { it.first })
@@ -9809,7 +10028,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
      */
     fun confirmCollectionImport(asReference: Boolean) {
         val pending = _state.value.pendingCollectionImport ?: return
-        if (pending.working) return
+        if (pending.working || pending.originPrivate != PrivacyMode.isActive) return
         if (!asReference) {
             _state.update { it.copy(pendingCollectionImport = null) }
             pending.entries.forEach { entry -> importVideoUriToCollection(Uri.parse(entry.uri), copyToStorage = true) }
@@ -9833,6 +10052,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
                 }
             }
             if (added.isNotEmpty()) refreshCollections()
+            if (_state.value.pendingCollectionImport?.entries != pending.entries || pending.originPrivate != PrivacyMode.isActive) return@launch
             val remaining = notGranted + failed.map { it.first }
             if (remaining.isEmpty()) {
                 _state.update {
@@ -9892,7 +10112,7 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
             error("영상 정보를 읽지 못했습니다(영상 트랙 또는 길이 확인 실패). 지원되지 않거나 손상된 영상일 수 있습니다. 다시 시도하거나 앱 안에 사본으로 보관해 보세요.")
         }
         return try {
-            DurableCollectionStore.addContentReference(entry.title, entry.uri, durationSec, entry.sizeBytes, posterFile, isPrivate = jobPrivate)
+            DurableCollectionStore.addContentReference(entry.title, entry.uri, durationSec, entry.sizeBytes, posterFile, isPrivate = jobPrivate, inFinishedLibrary = true)
                 ?: error("컬렉션 정보를 저장하지 못했습니다. 저장 공간을 확인해 주세요.")
         } finally {
             posterFile?.delete()
@@ -10269,28 +10489,28 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         }
     }
 
+    private fun inboxDisplayItem(record: com.armsone.nasfinder.data.SharedInboxRecord): InboxDisplayItem {
+        val file = inboxStore.file(record)
+        val kind = BuiltInPreviewPolicy.kind(record.originalFilename, record.mimeType)
+        val isMedia = kind == BuiltInPreviewKind.VIDEO || kind == BuiltInPreviewKind.AUDIO
+        val key = durationCacheKey(record.id.toString(), file.lastModified(), record.byteCount)
+        val cachedDuration = if (isMedia) phoneHardDurationCache[key]?.takeIf { it > 0L } else null
+        return InboxDisplayItem(
+            id = record.id,
+            originalFilename = record.originalFilename,
+            mimeType = record.mimeType,
+            byteCount = record.byteCount,
+            importedAt = record.importedAt,
+            file = file,
+            relativePath = record.storedFilename,
+            durationMillis = cachedDuration,
+        )
+    }
+
     private fun inboxFiles(): List<InboxDisplayItem> {
         val loaded = inboxStore.records()
             .sortedWith(compareByDescending<com.armsone.nasfinder.data.SharedInboxRecord> { it.importedAt }.thenBy { it.originalFilename })
-            .mapNotNull { record ->
-                runCatching {
-                    val file = inboxStore.file(record)
-                    val kind = BuiltInPreviewPolicy.kind(record.originalFilename, record.mimeType)
-                    val isMedia = kind == BuiltInPreviewKind.VIDEO || kind == BuiltInPreviewKind.AUDIO
-                    val key = durationCacheKey(record.id.toString(), file.lastModified(), record.byteCount)
-                    val cachedDuration = if (isMedia) phoneHardDurationCache[key]?.takeIf { it > 0L } else null
-                    InboxDisplayItem(
-                        id = record.id,
-                        originalFilename = record.originalFilename,
-                        mimeType = record.mimeType,
-                        byteCount = record.byteCount,
-                        importedAt = record.importedAt,
-                        file = file,
-                        relativePath = record.storedFilename,
-                        durationMillis = cachedDuration,
-                    )
-                }.getOrNull()
-            }
+            .mapNotNull { record -> runCatching { inboxDisplayItem(record) }.getOrNull() }
         prefetchInboxDurations(loaded)
         return loaded
     }

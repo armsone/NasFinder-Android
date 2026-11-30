@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Collections
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.OutlinedButton
@@ -722,7 +723,7 @@ internal fun PhotoTransferScreen(
     }
 
     val pairingModalVisible = if (pairingRole == PhotoPairingRole.RECEIVE) receiveUi.modalOpen else showSenderModal
-    if (pairingModalVisible) {
+    if (pairingModalVisible && state.imagePreview == null) {
         PhotoTransferPairingModal(
             role = pairingRole,
             onDismissRequest = requestPairingDismiss,
@@ -742,6 +743,11 @@ internal fun PhotoTransferScreen(
                     canRegenerate = receiveUi.qr != null && !receiveUi.starting && !receiveUi.connected,
                     onRegenerate = startReceiving,
                     onRetry = startReceiving,
+                    onOpen = { result ->
+                        if (receiveUi.finished && com.armsone.nasfinder.data.PrivacyMode.isVisible(state.mediaTransferOriginPrivate)) {
+                            model.previewLocalMediaUri(result.uri)
+                        }
+                    },
                 )
             } else {
                 SenderTransferState(
@@ -835,7 +841,7 @@ internal fun PhotoTransferScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { deleteConfirmation = false; runOriginalDelete() }) { Text("확인하고 계속") }
+                TextButton(onClick = { deleteConfirmation = false; runOriginalDelete() }) { Text("원본 삭제 진행") }
             },
             dismissButton = { TextButton(onClick = { deleteConfirmation = false }) { Text("취소") } },
         )
@@ -999,7 +1005,7 @@ private fun PhotoTransferActionRow(
 }
 
 @Composable
-private fun AdaptiveReceivedResultsGrid(results: List<SavedPhotoTransferResult>) {
+private fun AdaptiveReceivedResultsGrid(results: List<SavedPhotoTransferResult>, onOpen: (SavedPhotoTransferResult) -> Unit) {
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
         BoxWithConstraints(modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth().padding(top = 4.dp)) {
             val columnCount = ((maxWidth.value + 10f) / 106f).toInt().coerceIn(1, 6)
@@ -1007,7 +1013,7 @@ private fun AdaptiveReceivedResultsGrid(results: List<SavedPhotoTransferResult>)
                 results.chunked(columnCount).forEach { rowResults ->
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         rowResults.forEach { result ->
-                            SavedPhotoTransferCard(result, Modifier.weight(1f))
+                            SavedPhotoTransferCard(result, Modifier.weight(1f)) { onOpen(result) }
                         }
                         repeat(columnCount - rowResults.size) { Spacer(Modifier.weight(1f)) }
                     }
@@ -1030,6 +1036,7 @@ private fun ReceiverTransferState(
     results: List<SavedPhotoTransferResult>,
     partialNote: String?,
     canRegenerate: Boolean,
+    onOpen: (SavedPhotoTransferResult) -> Unit,
     onRegenerate: () -> Unit,
     onRetry: () -> Unit,
 ) {
@@ -1097,7 +1104,10 @@ private fun ReceiverTransferState(
                             fontWeight = FontWeight.SemiBold,
                         )
                         partialNote?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
-                        if (results.isNotEmpty()) AdaptiveReceivedResultsGrid(results)
+                        if (results.isNotEmpty()) {
+                            Text(if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) "기기 갤러리 · NasFinder 앨범" else "기기 갤러리", style = MaterialTheme.typography.bodySmall)
+                            AdaptiveReceivedResultsGrid(results, onOpen)
+                        }
                     } else {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                         Text(status, style = MaterialTheme.typography.labelSmall)
@@ -1270,7 +1280,7 @@ internal fun stableTransferItemId(transferId: String, uri: Uri): String =
     UUID.nameUUIDFromBytes("$transferId|$uri".toByteArray(Charsets.UTF_8)).toString()
 
 @Composable
-private fun SavedPhotoTransferCard(result: SavedPhotoTransferResult, modifier: Modifier = Modifier) {
+private fun SavedPhotoTransferCard(result: SavedPhotoTransferResult, modifier: Modifier = Modifier, onOpen: () -> Unit) {
     val context = LocalContext.current
     val thumbnail by produceState<Bitmap?>(initialValue = null, key1 = result.uri) {
         value = withContext(Dispatchers.IO) { loadSavedPhotoTransferThumbnail(context, result) }
@@ -1286,7 +1296,8 @@ private fun SavedPhotoTransferCard(result: SavedPhotoTransferResult, modifier: M
             .height(104.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surfaceVariant)
-            .semantics { contentDescription = "저장 완료, ${result.kind.displayName}" },
+            .clickable(onClickLabel = "저장한 파일 열기", role = androidx.compose.ui.semantics.Role.Button, onClick = onOpen)
+            .semantics { contentDescription = "${result.displayName}, ${result.kind.displayName}" },
         contentAlignment = Alignment.Center,
     ) {
         val loadedThumbnail = thumbnail

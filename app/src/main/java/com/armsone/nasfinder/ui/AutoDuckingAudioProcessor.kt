@@ -32,14 +32,31 @@ internal class AutoDuckingAudioProcessor(
     private val duckedGain: Float = 0.18f,
     private val fullGain: Float = 0.85f,
     private val constantGain: Float = 0.85f,
+    private val musicEndSeconds: Double = 0.0,
+    fadeIn: Boolean = false,
+    fadeOut: Boolean = false,
 ) : BaseAudioProcessor() {
 
+    private var positionAtFlushSeconds: Double = outputStartOffsetSeconds
     private var currentGain: Float = initialGain()
     private var processedFrames: Long = 0L
+    private val fadeInSeconds = if (fadeIn) min(0.3, musicEndSeconds / 2) else 0.0
+    private val fadeOutSeconds = if (fadeOut) min(1.0, musicEndSeconds / 2) else 0.0
+
+    private fun gainAt(seconds: Double, attackAlpha: Float, releaseAlpha: Float): Float {
+        if (autoDucking) {
+            val target = timeline.targetMusicGainAt(seconds, duckedGain, fullGain)
+            val alpha = if (target < currentGain) attackAlpha else releaseAlpha
+            currentGain += alpha * (target - currentGain)
+        }
+        val rising = if (fadeInSeconds > 0) seconds / fadeInSeconds else 1.0
+        val falling = if (fadeOutSeconds > 0) (musicEndSeconds - seconds) / fadeOutSeconds else 1.0
+        return currentGain * minOf(1.0, rising, falling).coerceAtLeast(0.0).toFloat()
+    }
 
     private fun initialGain(): Float {
         return if (autoDucking) {
-            timeline.targetMusicGainAt(outputStartOffsetSeconds, duckedGain, fullGain)
+            timeline.targetMusicGainAt(positionAtFlushSeconds, duckedGain, fullGain)
         } else {
             constantGain
         }
@@ -52,15 +69,16 @@ internal class AutoDuckingAudioProcessor(
         return inputAudioFormat
     }
 
-    override fun onFlush() {
-        super.onFlush()
-        if (processedFrames == 0L) {
-            currentGain = initialGain()
-        }
+    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
+        // CompositionPlayer can seek into this loop iteration without reading its earlier samples.
+        positionAtFlushSeconds = outputStartOffsetSeconds + streamMetadata.positionOffsetUs / 1_000_000.0
+        processedFrames = 0L
+        currentGain = initialGain()
     }
 
     override fun onReset() {
         super.onReset()
+        positionAtFlushSeconds = outputStartOffsetSeconds
         processedFrames = 0L
         currentGain = initialGain()
     }
@@ -87,15 +105,8 @@ internal class AutoDuckingAudioProcessor(
             val outputShorts = outputBuffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
 
             for (i in 0 until frameCount) {
-                val gain = if (autoDucking) {
-                    val currentSeconds = outputStartOffsetSeconds + ((processedFrames + i).toDouble() / sampleRate.toDouble())
-                    val targetGain = timeline.targetMusicGainAt(currentSeconds, duckedGain, fullGain)
-                    val alpha = if (targetGain < currentGain) attackAlpha else releaseAlpha
-                    currentGain += alpha * (targetGain - currentGain)
-                    currentGain
-                } else {
-                    constantGain
-                }
+                val seconds = positionAtFlushSeconds + (processedFrames + i).toDouble() / sampleRate
+                val gain = gainAt(seconds, attackAlpha, releaseAlpha)
                 for (ch in 0 until channelCount) {
                     val sample = inputShorts.get()
                     val scaled = (sample * gain).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
@@ -110,15 +121,8 @@ internal class AutoDuckingAudioProcessor(
             val outputFloats = outputBuffer.order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
 
             for (i in 0 until frameCount) {
-                val gain = if (autoDucking) {
-                    val currentSeconds = outputStartOffsetSeconds + ((processedFrames + i).toDouble() / sampleRate.toDouble())
-                    val targetGain = timeline.targetMusicGainAt(currentSeconds, duckedGain, fullGain)
-                    val alpha = if (targetGain < currentGain) attackAlpha else releaseAlpha
-                    currentGain += alpha * (targetGain - currentGain)
-                    currentGain
-                } else {
-                    constantGain
-                }
+                val seconds = positionAtFlushSeconds + (processedFrames + i).toDouble() / sampleRate
+                val gain = gainAt(seconds, attackAlpha, releaseAlpha)
                 for (ch in 0 until channelCount) {
                     val sample = inputFloats.get()
                     val scaled = (sample * gain).coerceIn(-1.0f, 1.0f)

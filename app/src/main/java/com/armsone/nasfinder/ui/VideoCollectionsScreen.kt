@@ -55,18 +55,29 @@ internal fun VideoCollectionsScreen(
         model.refreshCollections()
     }
 
-    val collections = state.collections
+    androidx.activity.compose.BackHandler(enabled = !embedded) { onBack() }
+    state.pendingCollectionImport?.takeIf { it.originPrivate == com.armsone.nasfinder.data.PrivacyMode.isActive }?.let {
+        PendingCollectionImportDialog(it,model)
+    }
+    val collections = state.collections.filter { it.inFinishedLibrary }
     val context = LocalContext.current
     var editingItem by remember { mutableStateOf<CollectionItem?>(null) }
     var renameTitle by remember { mutableStateOf("") }
+    var memoText by remember { mutableStateOf("") }
     var itemToDelete by remember { mutableStateOf<CollectionItem?>(null) }
 
     // System document picker; the result's grant flags decide whether a durable reference can be offered.
     // A cancelled pick returns null and changes nothing.
+    var pickerPrivate by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val videoPicker = rememberLauncherForActivityResult(OpenDocumentWithGrantFlags()) { picked ->
-        if (picked != null) {
-            model.stageCollectionImport(listOf(picked.uri to picked.flags))
+        if (picked != null && pickerPrivate == com.armsone.nasfinder.data.PrivacyMode.isActive) {
+            model.stageFinishedMovieImport(listOf(picked.uri to picked.flags))
         }
+    }
+
+    fun pickMovieDocument() {
+        pickerPrivate = com.armsone.nasfinder.data.PrivacyMode.isActive
+        videoPicker.launch(arrayOf("video/*"))
     }
 
     // 추천 썸네일: candidates are only shown; the poster changes after explicit confirmation.
@@ -78,12 +89,13 @@ internal fun VideoCollectionsScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             PorcelainTopBar(
-                title = if (embedded) "컬렉션 ${collections.size}편" else "컬렉션",
-                subtitle = if (embedded) null else "완성된 영상 및 가져온 영상 보관소 (${collections.size}개)",
+                title = "완성 영화 보관함",
+                subtitle = if (embedded) null else "${collections.size}편",
                 onBack = if (embedded) null else onBack,
                 windowInsets = if (embedded) WindowInsets(0) else TopAppBarDefaults.windowInsets,
                 actions = {
-                    TextButton(onClick = { videoPicker.launch(arrayOf("video/*")) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    TextButton({model.show(Screen.LocalPhotoLibrary(LocalMediaEditIntent.FINISHED_MOVIES))}) { Text("사진·달력") }
+                    TextButton(onClick = ::pickMovieDocument, modifier = Modifier.heightIn(min = 48.dp)) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
                         Text("영상 가져오기")
@@ -96,8 +108,8 @@ internal fun VideoCollectionsScreen(
         if (collections.isEmpty()) {
             EmptyState(
                 icon = Icons.Default.VideoLibrary,
-                title = "컬렉션에 보관된 영상이 없습니다",
-                description = "영상을 내보내면 완성본이 이곳에 안전하게 보관되며, 원본 소스와 분리되어 언제든 재생하거나 공유할 수 있습니다.",
+                title = "보관한 완성 영화가 없습니다",
+                description = "편집 화면의 저장·공유에서 완성 영화를 담거나 기기에서 영상을 선택하세요.",
                 modifier = Modifier.fillMaxSize().padding(padding),
                 action = {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -105,7 +117,8 @@ internal fun VideoCollectionsScreen(
                         DurableCollectionStore.loadProblem()?.let { problem ->
                             Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
                         }
-                        Button(onClick = { videoPicker.launch(arrayOf("video/*")) }, shape = RoundedCornerShape(10.dp), modifier = Modifier.heightIn(min = 48.dp)) {
+                        OutlinedButton({model.show(Screen.LocalPhotoLibrary(LocalMediaEditIntent.FINISHED_MOVIES))}) { Text("사진·달력에서 동영상 선택") }
+                        Button(onClick = ::pickMovieDocument, shape = RoundedCornerShape(10.dp), modifier = Modifier.heightIn(min = 48.dp)) {
                             Icon(Icons.Default.Add, null)
                             Spacer(Modifier.width(6.dp))
                             Text("기기 영상 가져오기")
@@ -146,6 +159,7 @@ internal fun VideoCollectionsScreen(
                             onRename = {
                                 editingItem = item
                                 renameTitle = item.title
+                                memoText = item.memo
                             },
                             onShare = { model.shareCollectionVideo(item) },
                             onRelink = { model.relinkCollectionVideo(item.id) },
@@ -181,18 +195,21 @@ internal fun VideoCollectionsScreen(
         editingItem?.let { item ->
             AlertDialog(
                 onDismissRequest = { editingItem = null },
-                title = { Text("영상 이름 변경") },
+                title = { Text("완성 영화 이름·메모") },
                 text = {
+                    Column {
                     TextField(
                         value = renameTitle,
                         onValueChange = { renameTitle = it },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(memoText,{memoText=it.take(4000)},label={Text("완성 영화 메모")}, maxLines=5)
+                    }
                 },
                 confirmButton = {
                     TextButton(onClick = {
-                        model.renameCollectionVideo(item.id, renameTitle)
+                        model.renameCollectionVideo(item.id, renameTitle,memoText)
                         editingItem = null
                     }) {
                         Text("확인")
@@ -209,7 +226,7 @@ internal fun VideoCollectionsScreen(
         itemToDelete?.let { item ->
             AlertDialog(
                 onDismissRequest = { itemToDelete = null },
-                title = { Text("컬렉션에서 삭제할까요?") },
+                title = { Text("완성 영화 보관함에서 지울까요?") },
                 text = {
                     Text(
                         if (item.isReference) "‘${item.title}’의 컬렉션 등록 정보만 제거됩니다. 외부 원본 영상은 절대 삭제되지 않습니다."
@@ -237,7 +254,7 @@ internal fun VideoCollectionsScreen(
                 onDismissRequest = { thumbnailCandidateItem = null },
                 title = { Text("추천 썸네일") },
                 text = {
-                    PosterCandidatePicker(videoFile = File(item.localFilePath), selected = chosenPoster, onSelect = { chosenPoster = it })
+                    PosterCandidatePicker(videoPath = item.localFilePath, selected = chosenPoster, onSelect = { chosenPoster = it })
                 },
                 confirmButton = {
                     TextButton(
@@ -301,7 +318,7 @@ internal fun PendingCollectionImportDialog(pending: PendingCollectionImport, mod
     }
     AlertDialog(
         onDismissRequest = { if (!pending.working) model.cancelCollectionImport() },
-        title = { Text("컬렉션에 추가") },
+        title = { Text("완성 영화 보관함에 담기") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -385,31 +402,46 @@ private fun ImportModeOption(title: String, detail: String, selected: Boolean, e
  * sharpest/best-exposed non-black frame measured on this device (local measurement, not AI).
  */
 @Composable
-internal fun PosterCandidatePicker(videoFile: File, selected: Bitmap?, onSelect: (Bitmap) -> Unit) {
-    var phase by remember(videoFile) { mutableStateOf(0) }
+internal fun PosterCandidatePicker(videoPath: String, selected: Bitmap?, onSelect: (Bitmap) -> Unit) {
+    val context = LocalContext.current
+    var phase by remember(videoPath) { mutableStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var candidates by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
-    var recommended by remember { mutableStateOf<Int?>(null) }
-    LaunchedEffect(videoFile, phase) {
-        loading = true
-        val frames = withContext(Dispatchers.IO) { extractPosterCandidates(videoFile, count = 6, phase = phase) }
-        candidates = frames
-        recommended = withContext(Dispatchers.Default) { selectBestVideoFrameIndex(frames) }
-        loading = false
+    var recommendation by remember { mutableIntStateOf(0) }
+    var alternate by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
+    LaunchedEffect(videoPath, phase) {
+        loading=true
+        val sets=withContext(Dispatchers.IO) {
+            val frames=extractPosterCandidates(context, videoPath, count=36, phase=phase)
+            val ranked=frames.associateWith(::posterScores)
+            val first=frames.sortedByDescending { ranked.getValue(it).first }.take(8)
+            val second=frames.filter { it !in first }.sortedByDescending { ranked.getValue(it).second }.take(8)
+            frames.filter { it !in first && it !in second }.forEach { it.recycle() }
+            first to second
+        }
+        candidates=sets.first
+        alternate=sets.second
+        loading=false
     }
+    val visible=if(recommendation==0) candidates else alternate
+    val recommended=0
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("영상에서 일정 간격으로 뽑은 장면입니다. ‘추천’은 기기에서 선명도와 밝기를 비교해 고른 후보입니다.", style = MaterialTheme.typography.bodySmall)
+        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+            listOf("기기 추천","한클립 추천").forEachIndexed { index,title ->
+                FilterChip(recommendation==index,{recommendation=index},{Text(title)})
+            }
+        }
         when {
             loading -> Box(Modifier.fillMaxWidth().height(140.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-            candidates.isEmpty() -> Text("추출할 수 있는 프레임이 없습니다. 첫 장면이 썸네일로 쓰입니다.")
+            visible.isEmpty() -> Text("추출할 수 있는 프레임이 없습니다. 첫 장면이 썸네일로 쓰입니다.")
             else -> LazyVerticalGrid(
                 columns = GridCells.Fixed(3),
                 modifier = Modifier.fillMaxWidth().height(200.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                items(candidates.indices.toList()) { index ->
-                    val bmp = candidates[index]
+                items(visible.indices.toList()) { index ->
+                    val bmp = visible[index]
                     val isSelected = selected === bmp
                     Box(
                         Modifier
@@ -432,19 +464,19 @@ internal fun PosterCandidatePicker(videoFile: File, selected: Bitmap?, onSelect:
 }
 
 /** Evenly spaced frames whose positions move with [phase] (golden-ratio offsets, so each phase differs). */
-internal fun extractPosterCandidates(file: File, count: Int, phase: Int): List<Bitmap> {
+internal fun extractPosterCandidates(context: Context, path: String, count: Int, phase: Int): List<Bitmap> {
     val results = mutableListOf<Bitmap>()
     val retriever = MediaMetadataRetriever()
     try {
-        retriever.setDataSource(file.absolutePath)
+        if (path.startsWith("content://")) retriever.setDataSource(context,Uri.parse(path)) else retriever.setDataSource(path)
         val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
         if (durationMs > 0L) {
             val offset = (phase * 0.618) % 1.0
             for (i in 0 until count) {
                 val fraction = ((i + 0.5 + offset) / count).let { if (it >= 1.0) it - 1.0 else it }.coerceIn(0.02, 0.98)
                 val timeUs = (durationMs * 1000L * fraction).toLong()
-                val frame = if (android.os.Build.VERSION.SDK_INT >= 27) retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 640)
-                else retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                val frame = if (android.os.Build.VERSION.SDK_INT >= 27) retriever.getScaledFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST, 384, 384)
+                else retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST)
                 if (frame != null) results.add(frame)
             }
         }
@@ -454,6 +486,47 @@ internal fun extractPosterCandidates(file: File, count: Int, phase: Int): List<B
     }
     return results
 }
+
+private fun posterScores(bitmap: Bitmap): Pair<Double, Double> {
+        val stepX = kotlin.math.max(1, bitmap.width / 72)
+        val stepY = kotlin.math.max(1, bitmap.height / 72)
+        var count = 0
+        var sum = 0.0
+        var sumSquares = 0.0
+        var edges = 0.0
+        var previous = -1.0
+        var y = 0
+        while (y < bitmap.height) {
+            var x = 0
+            while (x < bitmap.width) {
+                val color = bitmap.getPixel(x, y)
+                val luminance = (
+                    android.graphics.Color.red(color) * 0.2126 +
+                        android.graphics.Color.green(color) * 0.7152 +
+                        android.graphics.Color.blue(color) * 0.0722
+                    )
+                sum += luminance
+                sumSquares += luminance * luminance
+                if (previous >= 0) edges += kotlin.math.abs(luminance - previous)
+                previous = luminance
+                count += 1
+                x += stepX
+            }
+            y += stepY
+        }
+        if (count == 0) return 0.0 to 0.0
+        val mean = sum / count
+        val deviation = kotlin.math.sqrt(kotlin.math.max(0.0, sumSquares / count - mean * mean))
+        val edgeStrength = edges / kotlin.math.max(1, count - 1)
+        val exposure = kotlin.math.max(0.0, 1.0 - kotlin.math.abs(mean - 128.0) / 128.0)
+        val darkPenalty = if (mean < 16) 100.0 else 0.0
+        val brightPenalty = if (mean > 244) 65.0 else 0.0
+        val device = exposure * 28 + kotlin.math.min(deviation / 58.0, 1.0) * 20 +
+            kotlin.math.min(edgeStrength / 42.0, 1.0) * 32 - darkPenalty - brightPenalty
+        val hanClip = exposure * 20 + kotlin.math.min(deviation / 58.0, 1.0) * 30 +
+            kotlin.math.min(edgeStrength / 42.0, 1.0) * 30 - darkPenalty - brightPenalty
+        return device to hanClip
+    }
 
 private fun collectionBytes(value: Long): String {
     if (value < 1024) return "$value B"
@@ -722,17 +795,16 @@ private fun CollectionPosterCard(
                                 )
                             }
                             DropdownMenuItem(
-                                // Candidates are sampled from a local file; a content:// reference has none.
-                                text = { Text(if (item.isContentReference) "추천 썸네일 (외부 참조는 지원 안 함)" else "추천 썸네일") },
+                                text = { Text("포스터 다시 고르기") },
                                 leadingIcon = { Icon(Icons.Default.Image, null) },
-                                enabled = item.isValid && !item.isContentReference,
+                                enabled = item.isValid,
                                 onClick = {
                                     menuExpanded = false
                                     onPickThumbnail()
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("이름 변경") },
+                                text = { Text("이름·메모") },
                                 leadingIcon = { Icon(Icons.Default.Edit, null) },
                                 onClick = {
                                     menuExpanded = false

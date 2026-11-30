@@ -128,7 +128,7 @@ internal fun WorkbenchScreen(
                 OutlinedButton(onClick = { addMenu = true }) {
                     PackIcon(PackGlyph.ADD, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurface)
                     Spacer(Modifier.width(6.dp))
-                    Text("담기")
+                    Text("재료 담기")
                 }
                 // The same three top-level choices as 전송; folders are picked from inside 파일.
                 DropdownMenu(expanded = addMenu, onDismissRequest = { addMenu = false }) {
@@ -149,7 +149,7 @@ internal fun WorkbenchScreen(
                     val currentSelectedRefs = items.filter { it.id in state.workbenchSelected }.map { it.id }.toSet()
                     val canRemoveSelected = currentSelectedRefs.isNotEmpty() && state.workbenchRun == null
                     DropdownMenuItem(
-                        text = { Text("선택한 재료 삭제 (${currentSelectedRefs.size})") },
+                        text = { Text("작업대에서 선택 재료 빼기 (${currentSelectedRefs.size})") },
                         enabled = canRemoveSelected,
                         onClick = {
                             pocketMenu = false
@@ -173,7 +173,7 @@ internal fun WorkbenchScreen(
                         onClick = { pocketMenu = false; model.setPocketPrivate(pocket.id, !pocket.isPrivate) },
                     )
                     if (pocket.id != DEFAULT_POCKET_ID) {
-                        DropdownMenuItem(text = { Text("포켓 삭제 (참조만)") }, onClick = { pocketMenu = false; deletingPocket = true })
+                        DropdownMenuItem(text = { Text("포켓 목록에서 지우기") }, onClick = { pocketMenu = false; deletingPocket = true })
                     }
                 }
             }
@@ -192,8 +192,9 @@ internal fun WorkbenchScreen(
                 EmptyState(
                     icon = Icons.Default.Inbox,
                     title = if (DurableMaterialStore.loadProblem() != null) "작업대 목록을 불러오지 못했습니다" else "‘${pocket.name}’ 포켓이 비어 있습니다",
-                    description = "담기에서 파일이나 폴더를 골라 이 포켓에 담으세요. 원본은 그대로 보관됩니다.",
+                    description = "사진·영상이나 폴더를 모아 영화를 만들거나 전송할 수 있습니다.",
                     modifier = Modifier.fillMaxSize(),
+                    action = { TextButton({ addMenu = true }) { Text("이 포켓에 재료 담기") } },
                 )
             } else {
                 LazyColumn(
@@ -225,7 +226,7 @@ internal fun WorkbenchScreen(
             // The actions only run on the selection; say why they are off instead of leaving two silent disabled buttons.
             if (selectedItems.isEmpty()) {
                 Text(
-                    if (items.isEmpty()) "항목을 담으면 영상 제작과 미디어 전송을 쓸 수 있습니다." else "항목을 선택하면 영상 제작과 미디어 전송을 쓸 수 있습니다. 선택한 항목만 사용합니다.",
+                    if (items.isEmpty()) "사진이나 영상을 담으면 초안을 만들거나 전송할 수 있습니다." else "초안을 만들거나 전송할 항목을 선택하세요.",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -248,7 +249,7 @@ internal fun WorkbenchScreen(
                 ) {
                     PackIcon(PackGlyph.VIDEO, null, Modifier.size(18.dp), tint = palette.onAccent)
                     Spacer(Modifier.width(6.dp))
-                    Text("영상 제작 (${selectedItems.size})", maxLines = 1)
+                    Text("초안 만들기 (${selectedItems.size})")
                 }
             }
             }
@@ -290,7 +291,7 @@ internal fun WorkbenchScreen(
         val latestVisibleSelected = items.filter { it.id in targetIds }.map { it.id }.toSet()
         AlertDialog(
             onDismissRequest = { removingSelectedTargets = null },
-            title = { Text("선택한 재료를 삭제할까요?") },
+            title = { Text("선택한 재료를 포켓에서 뺄까요?") },
             text = { Text("‘${pocket.name}’ 포켓에서 선택한 재료 ${latestVisibleSelected.size}개의 참조만 목록에서 지워집니다.\n포켓은 유지되며 원본 파일과 다른 포켓의 재료는 그대로 안전하게 남습니다.") },
             confirmButton = {
                 TextButton(
@@ -301,7 +302,7 @@ internal fun WorkbenchScreen(
                         }
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                ) { Text("재료 삭제") }
+                ) { Text("포켓에서 빼기") }
             },
             dismissButton = { TextButton(onClick = { removingSelectedTargets = null }) { Text("취소") } },
         )
@@ -362,7 +363,7 @@ internal fun FilesOrFolderDialog(pickers: WorkbenchPickers, onDismiss: () -> Uni
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("파일") },
-        text = { Text("파일을 직접 고르거나 폴더를 고를 수 있습니다. 폴더는 위치만 담고, 영상 제작이나 전송을 시작할 때 그 안의 미디어를 확인합니다.") },
+        text = { Text("파일을 직접 고르거나 폴더를 고를 수 있습니다. 폴더는 위치만 담고, 초안을 만들거나 전송할 때 그 안의 미디어를 확인합니다.") },
         confirmButton = { TextButton(onClick = { onDismiss(); pickers.pickFiles() }) { Text("파일 고르기") } },
         dismissButton = { TextButton(onClick = { onDismiss(); pickers.pickFolder() }) { Text("폴더 고르기") } },
     )
@@ -498,7 +499,7 @@ internal fun WorkbenchItemRow(
                         ) {
                             PackIcon(PackGlyph.CLOSE, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.error)
                             Spacer(Modifier.width(4.dp))
-                            Text("삭제", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                            Text("빼기", fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                     }
                 }

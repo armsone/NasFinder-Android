@@ -181,7 +181,7 @@ internal fun PhoneHardConnectionPanel(
                     Icon(Icons.Default.WifiTethering, null, tint = MaterialTheme.colorScheme.primary)
                 }
                 Text(
-                    "서버 열기",
+                    "웹 공유 설정",
                     style = if (enamel) {
                         MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 22.sp)
                     } else MaterialTheme.typography.titleMedium,

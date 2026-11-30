@@ -5,6 +5,6 @@
     android:minHeight="110dp"
     android:minWidth="110dp"
     android:previewLayout="@layout/nasfinder_widget"
-    android:resizeMode="none"
+    android:resizeMode="horizontal"
     android:updatePeriodMillis="0"
     android:widgetCategory="home_screen" />

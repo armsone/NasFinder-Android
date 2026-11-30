@@ -34,6 +34,7 @@ data class TrailerSource(
     // "phonehard:<uuid>", "local:<uri>", "web:<path>"); null for legacy drafts. Only used to show 사용 중.
     val originKey: String? = null,
     val isImportant: Boolean = false,
+    val motionChoice: String? = null,
 ) {
     fun effectivePhotoDurationRatio(): Double {
         val raw = if (photoDurationRatio.isFinite() && photoDurationRatio > 0.0) photoDurationRatio else DEFAULT_PHOTO_DURATION_RATIO
@@ -76,7 +77,7 @@ data class TrailerSource(
 
 private const val UNKNOWN_CLIP_SECONDS = 4.0
 private const val MAX_RECOMMENDED_SCENES_PER_SOURCE = 8
-private const val MAX_TRAILER_TOTAL_SECONDS = 7200.0
+internal const val MAX_TRAILER_TOTAL_SECONDS = 7200.0
 private const val AUTOMATIC_TOTAL_TOLERANCE = 0.0005
 
 // Per-source clip floor/ceiling: min(duration, clamp(duration/20, 2, 4)) .. min(duration, clamp(duration/8, 4, 10)).
@@ -374,6 +375,175 @@ private fun sceneImportance(scene: EditorScene, source: TrailerSource?, evidence
     val b = scene.actionEnd ?: (scene.start + scene.length)
     return peaks.filter { it.time >= a - 1e-6 && it.time <= b + 1e-6 }
         .maxOfOrNull { 1.0 + (if (it.sharp) 1.0 else 0.0) + (if (it.verified) 0.5 else 0.0) } ?: 0.5
+}
+
+private fun EditorScene.keepsAutomaticTiming() = freezeFrameAt != null || !manual.isEmpty() || caption?.text?.isNotBlank() == true || adjustments != null
+
+internal data class ClipDefaultChange(val project: EditorProject, val editable: Int, val kept: Int, val shorter: Int)
+
+internal fun EditorScene.withProjectClipDefault(source: TrailerSource, seconds: Double, eligible: Boolean = !keepsAutomaticTiming()): EditorScene {
+    if (!eligible || (!source.isImage && !source.hasValidDuration)) return this
+    val length = if (source.isImage) seconds else min(seconds, source.duration)
+    val start = if (source.isImage) 0.0 else start.coerceIn(0.0, (source.duration - length).coerceAtLeast(0.0))
+    val a = actionStart
+    val b = actionEnd
+    val keepAnchor = a != null && b != null && a >= start && b <= start + length
+    return copy(start = start, length = length, actionStart = a.takeIf { keepAnchor }, actionEnd = b.takeIf { keepAnchor })
+}
+
+internal fun TrailerSession.clipDefaultChange(seconds: Double): ClipDefaultChange? {
+    val original = editor ?: return null
+    if (!seconds.isFinite() || seconds !in (1.0 / 30.0)..MAX_TRAILER_TOTAL_SECONDS) return null
+    val sourcesById = sources.associateBy { it.id }
+    val voices = original.voiceovers.mapNotNull { it.hardOutputRange() }
+    val underNarration = if (voices.isEmpty()) emptySet() else {
+        val timeline = original.canonicalClipMappings(includeCards = true)
+        val last = timeline.indexOfLast { clip ->
+            voices.any { it.endInclusive > clip.outputStart && it.start < clip.outputStart + clip.outputDuration }
+        }
+        timeline.take(last + 1).mapTo(mutableSetOf()) { it.sceneKey }
+    }
+    var editable = 0
+    var kept = 0
+    var shorter = 0
+    val scenes = original.scenes.map { scene ->
+        val source = sourcesById[scene.sourceId]
+        if (scene.excluded) return@map scene
+        if (source == null || (!source.isImage && !source.hasValidDuration) || scene.key in underNarration ||
+            scene.keepsAutomaticTiming()) {
+            kept++
+            return@map scene
+        }
+        editable++
+        if (!source.isImage && source.duration < seconds) shorter++
+        scene.withProjectClipDefault(source, seconds, eligible = true)
+    }
+    val result = if (original.defaultSceneSeconds == seconds && original.scenes == scenes) original else
+        original.copy(scenes = scenes, autoPlan = false, clipChoiceExplicit = true, defaultSceneSeconds = seconds, budgetTarget = null)
+    return ClipDefaultChange(result, editable, kept, shorter)
+}
+
+internal fun TrailerSession.singleSceneTime(key: Long, seconds: Double): EditorProject? {
+    val project = editor ?: return null
+    val scene = project.scene(key)?.takeUnless { it.excluded } ?: return null
+    val source = sources.firstOrNull { it.id == scene.sourceId } ?: return null
+    if (!seconds.isFinite() || seconds !in (1.0 / 30.0)..MAX_TRAILER_TOTAL_SECONDS || (!source.isImage && !source.hasValidDuration)) return null
+    val rate = scene.adjustments?.rate?.takeIf { it in .25..4.0 } ?: 1.0
+    val cap = if (source.isImage || scene.freezeFrameAt != null) MAX_TRAILER_TOTAL_SECONDS else source.duration
+    val length = (seconds * rate).coerceIn(minOf(cap, rate / 30.0), cap)
+    val start = if (source.isImage || scene.freezeFrameAt != null) 0.0 else scene.start.coerceIn(0.0, (cap - length).coerceAtLeast(0.0))
+    if (abs(scene.length - length) < .00001 && abs(scene.start - start) < .00001) return project
+    val edited = scene.copy(start = start, length = length, automationProtected = false, manual = scene.manual.with(ManualField.TIMING))
+    return project.copy(scenes = project.scenes.map { if (it.key == key) edited else it }, autoPlan = false, budgetTarget = null)
+}
+
+internal data class DraftDurationPlan(
+    val owner: MovieEditOwner, val revision: Long, val requested: Double,
+    val original: EditorSnapshot, val result: EditorSnapshot, val actual: Double,
+    val previousCount: Int, val includedCount: Int, val reason: String?,
+) {
+    val changed get() = original != result
+}
+
+internal fun planDraftDuration(session: TrailerSession, requested: Double,
+                               song: TrailerMusicTrack? = session.musicTrack): DraftDurationPlan? {
+    val current = session.editor ?: return null
+    if (!requested.isFinite() || requested <= 0.0 || requested > MAX_TRAILER_TOTAL_SECONDS) return null
+    val byId = session.sources.associateBy { it.id }
+    val sameTime = kotlin.math.abs(requested - session.totalDuration) <= .0167
+    // Only a newly requested plan may restore automatically omitted scenes. An explicitly
+    // excluded scene stays in the editable list with its own exclusion and manual flags.
+    val project = if (sameTime || current.budgetReserve.isEmpty()) current else {
+        val reservedKeys = current.budgetReserve.mapTo(mutableSetOf()) { it.key }
+        current.withBudgetReserveRestored().let { all ->
+            all.copy(scenes = all.scenes.map { if (it.key in reservedKeys) it.copy(budgetExcluded = false) else it })
+        }
+    }
+    val original = session.editorSnapshot()
+    val withSong = if (song == session.musicTrack) original else original.copy(musicTrack = song, unavailableMusic = null)
+    val previousCount = current.scenes.count { !it.excluded }
+    fun proposal(value: EditorSnapshot, actual: Double, count: Int, note: String? = null) =
+        DraftDurationPlan(session.movieEditOwner(), session.revision, requested, original, value, actual, previousCount, count, note)
+    if (sameTime) return proposal(withSong, session.totalDuration, previousCount)
+    val included = project.scenes.filterNot { it.excluded }
+    if (included.any { scene -> byId[scene.sourceId]?.let { it.isImage || it.hasValidDuration } != true })
+        return proposal(original, session.totalDuration, previousCount, "길이를 확인할 수 없는 원본을 다시 연결해 주세요.")
+    val active = included.filter { it.freezeFrameAt == null }
+    if (active.isEmpty()) return null
+
+    val frame = 1.0 / 30.0
+    val target = (kotlin.math.round(requested / frame) * frame).coerceAtLeast(frame)
+    var intro = project.introCard
+    var outro = project.outroCard
+    // Preserve the card text and artwork when an extremely short movie cannot show both cards.
+    val cardBudget = (target - frame * minOf(active.size, (target / frame).toInt().coerceAtLeast(1))).coerceAtLeast(0.0)
+    val cardTime = session.cardDuration
+    if (cardTime > cardBudget) {
+        fun shortened(card: TrailerTitleCard): TrailerTitleCard {
+            if (!card.enabled) return card
+            val duration = kotlin.math.floor(card.clampedDuration() * cardBudget / cardTime * 30.0) / 30.0
+            return if (duration >= 1.0) card.copy(duration = duration) else card.copy(enabled = false)
+        }
+        intro = shortened(intro)
+        outro = shortened(outro)
+    }
+    val cards = (if (intro.enabled) intro.clampedDuration() else 0.0) + (if (outro.enabled) outro.clampedDuration() else 0.0)
+    val bodyTarget = (target - cards).coerceAtLeast(frame)
+    val count = kotlin.math.floor(bodyTarget / frame + .00001).toInt().coerceIn(1,active.size)
+    val evidence = mutableMapOf<Int,TrailerSourceEvidence>()
+    val selected = if (count == active.size) active else (0 until count).map { i ->
+        active.subList(i * active.size / count, (i + 1) * active.size / count).maxBy { scene ->
+            sceneImportance(scene, byId[scene.sourceId]) { evidence.getOrPut(it.id) { it.recommendationEvidence() } }
+        }
+    }
+    val retained = selected.mapTo(mutableSetOf()) { it.key }
+    val omitted = active.filterNot { it.key in retained }
+    val base = project.copy(introCard = intro, outroCard = outro, exactMovieTiming = true)
+    fun fit(keys: Set<Long>): Pair<List<EditorScene>, Double> = redistributeManualTotal(
+        base.copy(scenes = project.scenes.filter { it.excluded || it.key in keys }), session.sources, bodyTarget,
+        allowEarlierStart = true, explicitMovieTime = true)
+    var (scenes, body) = fit(retained)
+    if (omitted.isNotEmpty() && body < bodyTarget - frame / 2) {
+        var low = 1
+        var high = omitted.size
+        fun expanded(n: Int) = retained + omitted.take(n).map { it.key }
+        while (low < high) {
+            val middle = (low + high) / 2
+            if (fit(expanded(middle)).second < bodyTarget - frame / 2) low = middle + 1 else high = middle
+        }
+        retained.addAll(omitted.take(low).map { it.key })
+        val expanded = fit(retained)
+        scenes = expanded.first
+        body = expanded.second
+    }
+    val dropped = omitted.filterNot { it.key in retained }.map { it.copy(budgetExcluded = true) }
+    var nextKey = project.nextKey
+    val extra = bodyTarget - body
+    val hold = extra >= frame / 2
+    if (hold) {
+        val last = scenes.last { !it.excluded }
+        val source = byId.getValue(last.sourceId)
+        val at = (last.start + last.length - frame).coerceIn(0.0, source.duration.coerceAtLeast(0.0))
+        val look = last.adjustments?.let { adjustment ->
+            val keys = adjustment.keyframes.firstOrNull()?.let { first ->
+                val point = TrailerTransformKeyframe.interpolate(adjustment.keyframes, at)
+                listOf(first.copy(sourceTime = 0.0, offsetX = point.offsetX, offsetY = point.offsetY, scale = point.scale, opacity = point.opacity))
+            }.orEmpty()
+            val cues = adjustment.cues.filter { at >= it.sourceStart && at < it.sourceEnd }
+                .map { it.copy(sourceStart = 0.0, sourceEnd = MAX_TRAILER_TOTAL_SECONDS) }
+            adjustment.copy(rate = 1.0, transition = null, keyframes = keys, cues = cues, suppressions = emptyList())
+        }
+        val still = EditorScene(key = nextKey++, sourceId = source.id, start = 0.0, length = extra,
+            fit = last.fit, focusX = last.focusX, focusY = last.focusY, sourceVolume = 0f,
+            caption = last.caption, adjustments = look, freezeFrameAt = at)
+        // Adding the still can activate the last moving clip's outgoing dissolve. Fit using the actual new timeline.
+        scenes = redistributeManualTotal(base.copy(scenes = scenes + still), session.sources, bodyTarget,
+            allowEarlierStart = true, explicitMovieTime = true).first
+    }
+    val result = base.copy(scenes = scenes, nextKey = nextKey, autoPlan = false, budgetTarget = target,
+        budgetReserve = dropped, budgetOrder = if (dropped.isEmpty()) emptyList() else project.scenes.map { it.key })
+    val note = if (hold) "남는 시간은 마지막 화면을 정지해 채웁니다." else null
+    return proposal(withSong.copy(editor = result, total = result.bodyDuration()), result.totalDuration, retained.size, note)
 }
 
 internal class BudgetFit(val project: EditorProject, val total: Double, val included: Int, val excluded: Int)
@@ -746,6 +916,8 @@ data class TrailerScene(
     val sceneKey: Long? = null,
     val manual: ManualFields = ManualFields.NONE,
     val automationProtected: Boolean = false,
+    val freezeFrameAt: Double? = null,
+    val requiresExactSource: Boolean = false,
 )
 enum class TrailerFormat(val title: String, val width: Int, val height: Int) {
     ORIGINAL("원본", 0, 0),
@@ -784,7 +956,9 @@ data class TrailerMusicTrack(
     val file: File,
     val name: String,
     val durationSeconds: Double,
-)
+    val fadeIn: Boolean = true,
+    val fadeOut: Boolean = true,
+) : java.io.Serializable
 
 enum class TrailerMusicPolicy(val title: String) {
     FIT_MUSIC_LENGTH("음악 길이에 맞추기"),
@@ -833,6 +1007,7 @@ data class TrailerSession(
     // 비공개 오염 플래그: 프라이버시 모드에서 시작했거나 입력 중 하나라도 비공개 출처이면 켜지고 풀리지 않는다.
     // 편집본·출력(폰하드 파일)·컬렉션 영상으로 이어진다. 시작 시점에 한 번 정해지며 이후 모드 전환과 무관하다.
     val originPrivate: Boolean = false,
+    val isTrailerPreview: Boolean = false,
 ) {
     val hasVideos: Boolean get() = sources.any { !it.isImage }
     // Music-overlay mode keeps every photo at a fixed 1s Ken Burns scene; trailer mode now weighs
@@ -861,7 +1036,7 @@ data class TrailerSession(
     val plannedMusic: TrailerMusicTrack? get() = musicTrack ?: unavailableMusic
 
     val displayTitle: String get() = title?.takeIf { it.isNotBlank() }
-        ?: if (isMusicOverlayMode) "뮤직비디오 (${sources.size}개 미디어)" else "예고편 편집 (${sources.size}개 미디어)"
+        ?: if (isMusicOverlayMode) "뮤직비디오 (${sources.size}개 미디어)" else "${if (isTrailerPreview) "예고편" else "영화"} 편집 (${sources.size}개 미디어)"
 }
 
 internal fun defaultPhotoClipLength(videoLength: Double, hasVideos: Boolean = true): Double = videoLength / 2.0
@@ -1339,7 +1514,7 @@ internal fun mergeWithGeneratedPlan(
             firstKey = existing.nextKey,
             introCard = existing.introCard,
             outroCard = existing.outroCard,
-        )
+        ).copy(personalMark = existing.personalMark, logoMark = existing.logoMark, photoGroupInterval = existing.photoGroupInterval)
     }
     val recBySource = recommendedScenes.associateBy { it.source.id }
     val sourcesById = sources.associateBy { it.id }
@@ -1369,6 +1544,41 @@ internal fun mergeWithGeneratedPlan(
         }
     }
     return existing.copy(scenes = updatedScenes)
+}
+
+/**
+ * Refresh an open draft in place. Source-matched cuts keep their stable keys, order and project settings.
+ * A manual cut, retained action interval or a chosen output budget takes precedence over the suggestion.
+ */
+internal fun TrailerSession.reapplyingDraftRecommendation(): TrailerSession {
+    val project = editor ?: return this
+    val suggested = if (isMusicOverlayMode) autoPlanScenes() else recommendTrailerPlan(sources)?.scenes.orEmpty()
+    val available = suggested.groupBy { it.source.id }.mapValues { it.value.toMutableList() }
+    val fixedDuration = project.budgetTarget != null ||
+        (musicPolicy == TrailerMusicPolicy.FIT_MUSIC_LENGTH && plannedMusic != null)
+    val refreshed = project.scenes.map { scene ->
+        val cuts = available[scene.sourceId] ?: return@map scene
+        val closest = cuts.minByOrNull { abs(it.start - scene.start) } ?: return@map scene
+        cuts.remove(closest)
+        if (!scene.isPureAutomatic || scene.excluded || scene.adjustments != null) return@map scene
+        val source = closest.source
+        val wantedLength = if (fixedDuration || project.clipChoiceExplicit) scene.length else closest.length
+        if (source.isImage) return@map scene.copy(length = wantedLength)
+        if (!source.hasValidDuration) return@map scene
+        val anchor = scene.softActionSpan()
+        val minimum = scene.protectedLength(source.duration)
+        val length = max(wantedLength, minimum).coerceAtMost(source.duration)
+        val start = scene.startKeepingAction(closest.start, length, source.duration)
+        val end = start + length
+        val newAnchor = closest.actionStart?.let { a ->
+            closest.actionEnd?.takeIf { b -> a >= start && b <= end && b > a }?.let { b -> a to b }
+        }
+        scene.copy(start = start, length = length,
+            actionStart = anchor?.first ?: newAnchor?.first,
+            actionEnd = anchor?.second ?: newAnchor?.second)
+    }
+    val updated = project.copy(scenes = refreshed)
+    return if (updated == project) this else copy(editor = updated, total = updated.totalDuration)
 }
 
 /** Regenerates the scenes from the recommended plan; only valid while the project is still automatic. */
@@ -1494,8 +1704,9 @@ internal fun TrailerSession.withBudgetTargetRefit(capOnly: Boolean = false): Tra
 
 // editorSetMusic의 상태 변환(음악·정책·반복 횟수 선택 → 장면 재계획/길이 맞춤). 화면과 계측 테스트가 같은 모델을 쓴다.
 internal fun TrailerSession.withMusicSelection(track: TrailerMusicTrack?, policy: TrailerMusicPolicy, count: Int): TrailerSession {
+    val previous = musicTrack ?: unavailableMusic
     var next = copy(
-        musicTrack = track,
+        musicTrack = if (previous != null) track?.copy(fadeIn = previous.fadeIn, fadeOut = previous.fadeOut) else track,
         unavailableMusic = null,
         musicExportPrompt = false,
         musicPolicy = policy,

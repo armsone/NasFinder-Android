@@ -23,8 +23,14 @@ object NasFinderShortcuts {
                 ExternalEntryRouteParser.WEB_BROWSER_URI,
                 launcherActivity,
             ),
+            shortcut(context,"create_movie",R.string.shortcut_create_movie,R.string.shortcut_create_movie,R.drawable.movie_shortcut_photo,ExternalEntryRouteParser.MOVIE_URI,launcherActivity),
+            shortcut(context,"quick_movie",R.string.shortcut_quick_movie,R.string.shortcut_quick_movie,R.drawable.movie_shortcut_quick,ExternalEntryRouteParser.QUICK_MOVIE_URI,launcherActivity),
+            shortcut(context,"capture_aishot",R.string.shortcut_aishot,R.string.shortcut_aishot,R.drawable.movie_shortcut_aishot,ExternalEntryRouteParser.AISHOT_URI,launcherActivity),
         )
-        runCatching { manager.dynamicShortcuts = shortcuts }
+        runCatching {
+            val staticCount = manager.manifestShortcuts.count { launcherActivity == null || it.activity == launcherActivity }
+            manager.dynamicShortcuts = shortcuts.take((manager.maxShortcutCountPerActivity - staticCount).coerceAtLeast(1))
+        }
     }
 
     fun entryIntent(context: Context, uri: String): Intent =

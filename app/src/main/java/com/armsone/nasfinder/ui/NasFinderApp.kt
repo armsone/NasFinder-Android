@@ -335,7 +335,8 @@ fun NasFinderApp(
     }
     BackHandler(enabled = state.imagePreview == null && state.screen != Screen.Dashboard) {
         when (state.screen) {
-            Screen.PhotoSelection,
+            Screen.PhotoSelection -> model.closePhotoSelection()
+            Screen.FinishedMovies, Screen.VideoDrafts -> model.selectMainDestination(MainNavigationDestination.VIDEO)
             Screen.PhotoTransfer,
             Screen.SuperThumbnail,
             Screen.ThumbnailCache -> model.selectMainDestination(MainNavigationDestination.TOOLS)
@@ -354,13 +355,14 @@ fun NasFinderApp(
     // The system picker (files/Google 포토) can outlive this process; remember the source screen so a restart returns to it, not the dashboard.
     var libraryRouteRestored by remember { mutableStateOf(false) }
     var libraryRoute by rememberSaveable { mutableStateOf<List<String>?>(null) }
-    if (state.screen is Screen.LocalPhotoLibrary) libraryRoute = (state.screen as Screen.LocalPhotoLibrary).let { listOf(it.initialIntent.name, it.googlePhotosSource.toString()) }
+    if (state.screen is Screen.LocalPhotoLibrary) libraryRoute = (state.screen as Screen.LocalPhotoLibrary).let { listOf(it.initialIntent.name, it.googlePhotosSource.toString(), it.moviePreset?.name.orEmpty(), it.homeSelectionId.orEmpty()) }
     else if (libraryRouteRestored) libraryRoute = null
     LaunchedEffect(Unit) {
         val route = libraryRoute
         if (route != null && state.screen == Screen.Dashboard) {
             val intent = runCatching { LocalMediaEditIntent.valueOf(route[0]) }.getOrDefault(LocalMediaEditIntent.NONE)
-            model.show(Screen.LocalPhotoLibrary(intent, route.getOrNull(1) == "true"))
+            val preset = MoviePresetChoice.entries.firstOrNull { it.name == route.getOrNull(2) }
+            model.show(Screen.LocalPhotoLibrary(intent, route.getOrNull(1) == "true", preset, route.getOrNull(3)?.takeIf(String::isNotEmpty)))
         }
         libraryRouteRestored = true
     }
@@ -441,7 +443,7 @@ fun NasFinderApp(
                 Screen.PhotoSelection -> PorcelainWideHost(state, model) {
                     PhotoSelectionScreen(
                         session = model.photoSelection,
-                        onBack = { model.selectMainDestination(MainNavigationDestination.TOOLS) },
+                        onBack = model::closePhotoSelection,
                         onShowMessage = model::showMessage,
                         pendingShares = state.pendingMediaShares,
                         onOpenPendingShares = model::reopenPendingMediaShares,
@@ -453,17 +455,20 @@ fun NasFinderApp(
                     )
                 }
                 Screen.GooglePhotos, is Screen.LocalPhotoLibrary -> mediaLibraryStateHolder.SaveableStateProvider("media-library") {
+                    androidx.compose.runtime.key((screen as? Screen.LocalPhotoLibrary)?.homeSelectionId) {
                     PorcelainWideHost(state, model) {
                     LocalPhotoLibraryScreen(
                     model = model,
                     initialIntent = (screen as? Screen.LocalPhotoLibrary)?.initialIntent ?: LocalMediaEditIntent.NONE,
                     googlePhotosSource = screen == Screen.GooglePhotos || (screen as? Screen.LocalPhotoLibrary)?.googlePhotosSource == true,
-                    onBack = { model.exitToMainRoot() },
+                    localRoute = screen as? Screen.LocalPhotoLibrary,
+                    onBack = { if ((screen as? Screen.LocalPhotoLibrary)?.initialIntent == LocalMediaEditIntent.FINISHED_MOVIES) model.show(Screen.FinishedMovies) else model.exitToMainRoot() },
                     onPreview = model::previewLocalMediaUri,
-                    onCreateTrailer = model::startLocalMediaTrailer,
+                    onCreateTrailer = if ((screen as? Screen.LocalPhotoLibrary)?.initialIntent == LocalMediaEditIntent.FINISHED_MOVIES) model::stageGalleryMovies else model::startLocalMediaTrailer,
                     onMusicOverlay = { model.startLocalMusicOverlay(it, null) },
                     onCopyToPhoneHard = model::copyLocalMediaToInbox,
                     )
+                    }
                     }
                 }
                 Screen.Settings -> PorcelainWideHost(state, model) {
@@ -494,6 +499,7 @@ fun NasFinderApp(
                     onDiscardDownloadedFile = model::discardWebDownload,
                 ) }
                 Screen.MaterialBasket -> PorcelainWideHost(state, model) { WorkbenchScreen(state, model, embedded = false, onBack = { model.show(Screen.Dashboard) }) }
+                Screen.FinishedMovies -> PorcelainWideHost(state, model) { VideoCollectionsScreen(state, model, onBack = { model.selectMainDestination(MainNavigationDestination.VIDEO) }) }
                 Screen.VideoDrafts -> PorcelainWideHost(state, model) { VideoDraftsScreen(state, model, onBack = { model.selectMainDestination(MainNavigationDestination.VIDEO) }) }
                 // 예전 컬렉션 경로(복원된 상태 등)는 빈 화면 대신 폰하드를 연다. 기존 컬렉션 영상은 폰하드로 복사된다.
                 Screen.VideoCollections -> PorcelainWideHost(state, model, phoneHardSelected = true) { InboxScreen(state, model) }
@@ -542,18 +548,26 @@ fun NasFinderApp(
                     VideoTrailerScreen(session, model, browsingForMusic = false)
                 }
             }
+            val shotTarget by model.aiShotTarget.collectAsState()
+            shotTarget?.let { target ->
+                if (target.privateMode == com.armsone.nasfinder.data.PrivacyMode.isActive) {
+                    AiShotReview(target, onDismiss = { model.aiShotTarget.value = null }, onAccept = { model.acceptAiShot(target, it) })
+                } else LaunchedEffect(target) { model.aiShotTarget.value = null }
+            }
             state.imagePreview?.let { preview ->
-                BuiltInPreviewScreen(
-                    preview = preview,
-                    onClose = model::closeImagePreview,
-                    onShare = model::shareImagePreview,
-                    onPrevious = { model.moveImagePreview(-1) },
-                    onNext = { model.moveImagePreview(1) },
-                    onSelectIndex = model::selectImagePreviewIndex,
-                    onPreviousPdfPage = { model.movePdfPreview(-1) },
-                    onNextPdfPage = { model.movePdfPreview(1) },
-                    onPlaybackFailure = model::fallbackPreviewToExternal,
-                )
+                Box(Modifier.fillMaxSize().zIndex(81f)) {
+                    BuiltInPreviewScreen(
+                        preview = preview,
+                        onClose = model::closeImagePreview,
+                        onShare = model::shareImagePreview,
+                        onPrevious = { model.moveImagePreview(-1) },
+                        onNext = { model.moveImagePreview(1) },
+                        onSelectIndex = model::selectImagePreviewIndex,
+                        onPreviousPdfPage = { model.movePdfPreview(-1) },
+                        onNextPdfPage = { model.movePdfPreview(1) },
+                        onPlaybackFailure = model::fallbackPreviewToExternal,
+                    )
+                }
             }
             state.networkDownloadProgress?.takeIf { com.armsone.nasfinder.data.PrivacyMode.isVisible(it.originPrivate) }?.let { progress ->
                 NetworkDownloadProgressDialog(
@@ -654,7 +668,7 @@ private fun rememberTouchExplorationEnabled(): Boolean {
     return enabled
 }
 
-private tailrec fun Context.findHostActivity(): Activity? = when (this) {
+internal tailrec fun Context.findHostActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findHostActivity()
     else -> null
@@ -974,8 +988,9 @@ internal fun BuiltInPreviewScreen(
                         }
                     },
                     navigationIcon = {
-                        IconButton(onClick = onClose) {
-                            Icon(Icons.Default.Close, "닫기", tint = Color.White)
+                        TextButton(onClick = onClose) {
+                            Icon(Icons.Default.Close, null, Modifier.size(18.dp), tint = Color.White)
+                            Text("닫기", color = Color.White)
                         }
                     },
                     actions = {
@@ -2445,7 +2460,7 @@ private fun TrailerDraftManager(drafts: List<TrailerDraft>, model: NasFinderView
 private fun TrailerDraftCoverCard(draft: TrailerDraft, onResume: () -> Unit, onDelete: () -> Unit) {
     val cover = rememberTrailerDraftCover(draft, maxPixelSize = 360)
     val seconds = rememberTrailerDraftDuration(draft)
-    val modeTitle = if (draft.isMusicOverlayMode) "뮤직비디오" else "예고편"
+    val modeTitle = if (draft.isMusicOverlayMode) "뮤직비디오" else if (draft.isTrailerPreview) "예고편" else "영화"
     val lastEdited = remember(draft.timestamp) {
         android.text.format.DateUtils.getRelativeTimeSpanString(
             draft.timestamp, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
@@ -2518,7 +2533,7 @@ private fun TrailerDraftCoverCard(draft: TrailerDraft, onResume: () -> Unit, onD
 private fun TrailerDraftRow(draft: TrailerDraft, rowColor: Color, onResume: () -> Unit, onDelete: () -> Unit) {
     val thumbnailBitmap = rememberTrailerDraftCover(draft, maxPixelSize = 360)
     val actualDuration = rememberTrailerDraftDuration(draft)
-    val modeTitle = if (draft.isMusicOverlayMode) "뮤직비디오" else "예고편"
+    val modeTitle = if (draft.isMusicOverlayMode) "뮤직비디오" else if (draft.isTrailerPreview) "예고편" else "영화"
     val lastEdited = remember(draft.timestamp) {
         android.text.format.DateUtils.getRelativeTimeSpanString(
             draft.timestamp, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
@@ -2783,15 +2798,17 @@ internal fun MainAppHeader(state: AppState, model: NasFinderViewModel) {
                     }
                 }
             }
-            androidx.compose.material3.IconButton(
+            TextButton(
                 onClick = { model.selectMainDestination(MainNavigationDestination.WORKBENCH) }
             ) {
                 PackIcon(
                     glyph = PackGlyph.WORKBENCH,
-                    contentDescription = "작업대",
+                    contentDescription = null,
                     modifier = Modifier.size(18.dp),
                     tint = themePalette().accent
                 )
+                Spacer(Modifier.width(4.dp))
+                Text("작업대")
             }
         }
     )
@@ -2874,7 +2891,7 @@ private fun DashboardScreen(state: AppState, model: NasFinderViewModel) {
     val homeRoot = state.activeMainTab == MainNavigationDestination.HOME
     val workbenchTab = state.activeMainTab == MainNavigationDestination.WORKBENCH
     val finderTab = !toolsTab && !videoTab && !finderRoot && !homeRoot && !workbenchTab
-    BackHandler(enabled = finderRoot && !rememberWideShell()) {
+    BackHandler(enabled = finderRoot || toolsTab || videoTab) {
         model.selectMainDestination(MainNavigationDestination.HOME)
     }
     BackHandler(enabled = workbenchTab) { model.closeWorkbench() }
@@ -4237,7 +4254,7 @@ private fun ConnectionEditor(editing: RemoteConnection?, state: AppState, model:
     val valid = if (kind.oauth) name.isNotBlank() && (password.isNotBlank() || oauthConnected)
         else name.isNotBlank() && host.isNotBlank() && username.isNotBlank() && password.isNotBlank() && port.toIntOrNull() in 1..65535 && (kind != ConnectionKind.SYNOLOGY || otpValid)
     fun candidate() = RemoteConnection(draftId, name.trim(), kind, (host.ifBlank { cloudApiHost(kind) }).trim().removePrefix("https://").removePrefix("http://").substringBefore('/').substringBefore(':'), port.toIntOrNull() ?: kind.defaultPort, username.trim(), rootPath, tls, trustedHostKey, editing?.createdAt ?: System.currentTimeMillis())
-    Scaffold(containerColor = Color.Transparent, topBar = { PorcelainTopBar(title = if (editing == null) "연결 추가" else "연결 수정", onBack = { model.exitToMainRoot() }, actions = { TextButton(onClick = { localNetworkGate { val oneTimeOtp = synologyOtp; synologyOtp = ""; model.testConnection(candidate(), password, oneTimeOtp, onTrustRequired = { pendingHostKey = it }) { model.saveConnection(candidate(), password) } } }, enabled = valid && !state.isBusy, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (editing == null) "연결" else "저장") } }) }) { padding ->
+    Scaffold(containerColor = Color.Transparent, topBar = { PorcelainTopBar(title = if (editing == null) "연결 추가" else "연결 수정", onBack = { model.exitToMainRoot() }, actions = { TextButton(onClick = { localNetworkGate { val oneTimeOtp = synologyOtp; synologyOtp = ""; model.testConnection(candidate(), password, oneTimeOtp, onTrustRequired = { pendingHostKey = it }) { model.saveConnection(candidate(), password) } } }, enabled = valid && !state.isBusy, modifier = Modifier.heightIn(min = 48.dp)) { Text(if (editing == null) "연결 확인·저장" else "변경 저장") } }) }) { padding ->
         LazyColumn(Modifier.padding(padding).fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { Text("연결 방식", style = MaterialTheme.typography.titleSmall) }
             item {
@@ -4654,7 +4671,7 @@ internal fun DownloadDestinationDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (isLocal) "내보내기 / 복사 위치 선택" else "다운로드 위치 선택") },
+        title = { Text(if (isLocal) "파일을 복사할 위치" else "다운로드할 위치") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
@@ -5247,6 +5264,7 @@ private fun BrowserScreen(browser: Screen.Browser, state: AppState, model: NasFi
             val relativeSegments = browser.path.removePrefix(rootPath).trim('/').split('/').filter { it.isNotEmpty() }
             BrowserPathBar(
                 rootTitle = browser.connection.name,
+                onSearch = if (!searchVisible) ({ searchVisible = true }) else null,
                 segments = relativeSegments.mapIndexed { index, segment ->
                     val segmentPath = (rootPath.trimEnd('/') + "/" + relativeSegments.take(index + 1).joinToString("/"))
                     segment to { model.openConnection(browser.connection, segmentPath) }
@@ -5267,6 +5285,7 @@ private fun BrowserScreen(browser: Screen.Browser, state: AppState, model: NasFi
                     icon = Icons.Default.Search,
                     title = "검색 결과가 없습니다",
                     description = "‘${searchText.trim()}’과 일치하는 항목을 찾지 못했습니다.",
+                    action = { TextButton({ searchText = ""; searchVisible = false }) { Text("전체 파일 보기") } },
                     modifier = Modifier.weight(1f),
                 )
                 effectiveLayout == BrowserLayout.LIST -> LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -6508,7 +6527,7 @@ private fun BrowserMenu(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     BrowserActionTile("선택", Icons.Default.CheckCircle, Modifier.weight(1f)) { expanded = false; onSelect() }
                     if (pasteImports) {
-                        BrowserActionTile("가져오기", Icons.AutoMirrored.Filled.NoteAdd, Modifier.weight(1f), enabled = canPaste) { expanded = false; onPaste() }
+                        BrowserActionTile("파일 가져오기", Icons.AutoMirrored.Filled.NoteAdd, Modifier.weight(1f), enabled = canPaste) { expanded = false; onPaste() }
                     } else if (pasteUploads) {
                         BrowserActionTile("기기에서 올리기", Icons.Default.CloudUpload, Modifier.weight(1f), enabled = canPaste) { expanded = false; onPaste() }
                     } else {
@@ -6746,6 +6765,7 @@ private fun BrowserPathBar(
     segments: List<Pair<String, () -> Unit>>,
     onParent: (() -> Unit)?,
     onRoot: (() -> Unit)?,
+    onSearch: (() -> Unit)?,
     countLabel: String,
 ) {
     val accent = MaterialTheme.colorScheme.primary
@@ -6793,6 +6813,10 @@ private fun BrowserPathBar(
             }
         }
         Text(countLabel, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        if (onSearch != null) TextButton(onClick = onSearch, contentPadding = PaddingValues(horizontal = 6.dp)) {
+            Icon(Icons.Default.Search, null, Modifier.size(18.dp))
+            Text("검색")
+        }
     }
 }
 
@@ -6850,7 +6874,7 @@ private sealed interface PhoneHardActionItem {
 }
 
 @Composable
-private fun InboxScreen(state: AppState, model: NasFinderViewModel) {
+internal fun InboxScreen(state: AppState, model: NasFinderViewModel) {
     val allFiles = state.inboxFiles
     var currentSubdirectory by rememberSaveable { mutableStateOf(state.initialInboxSubpath) }
     LaunchedEffect(state.initialInboxSubpath) {
@@ -6866,6 +6890,7 @@ private fun InboxScreen(state: AppState, model: NasFinderViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val webHardStore = remember(context) { WebHardFileStore(context.applicationContext) }
     val webHardConnection = rememberWebHardConnectionState(webHardStore)
+    val showWebSharing = currentSubdirectory.isNullOrBlank() || webHardConnection.server != null
     val inboxPreferences = remember(context) {
         context.getSharedPreferences("inbox_ui", Context.MODE_PRIVATE)
     }
@@ -7358,6 +7383,7 @@ private fun InboxScreen(state: AppState, model: NasFinderViewModel) {
                 val phoneHardSegments = currentSubdirectory.orEmpty().split('/').filter { it.isNotEmpty() }
                 BrowserPathBar(
                     rootTitle = "폰하드",
+                    onSearch = if (!searchVisible) ({ searchVisible = true }) else null,
                     segments = phoneHardSegments.mapIndexed { index, segment ->
                         segment to { if (!phoneHardOpBusy) currentSubdirectory = phoneHardSegments.take(index + 1).joinToString("/") }
                     },
@@ -7372,7 +7398,7 @@ private fun InboxScreen(state: AppState, model: NasFinderViewModel) {
                 when {
                     files.isEmpty() && folderItems.isEmpty() && !showsAutomaticOverflow -> {
                         LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
-                            item { PhoneHardServerExpandableHeader(webHardConnection) }
+                            if (showWebSharing) item { PhoneHardServerExpandableHeader(webHardConnection) }
                             item {
                                 EmptyState(
                                     icon = Icons.Default.Folder,
@@ -7395,12 +7421,14 @@ private fun InboxScreen(state: AppState, model: NasFinderViewModel) {
                             icon = Icons.Default.Search,
                             title = "검색 결과가 없습니다",
                             description = "‘${searchText.trim()}’과 일치하는 항목을 찾지 못했습니다.",
+                    action = { TextButton({ searchText = ""; searchVisible = false }) { Text("전체 파일 보기") } },
                             modifier = Modifier.weight(1f).fillMaxWidth(),
                         )
                     }
                     displayedLayout == InboxLayout.THUMBNAILS || displayedLayout == InboxLayout.POSTERS -> {
                         InboxGrid(
                             connection = webHardConnection,
+                            showWebSharing = showWebSharing,
                             directories = displayedFolders,
                             files = displayedFiles,
                             poster = displayedLayout == InboxLayout.POSTERS,
@@ -7447,7 +7475,7 @@ private fun InboxScreen(state: AppState, model: NasFinderViewModel) {
                             Modifier.weight(1f).fillMaxWidth(),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                         ) {
-                            item { PhoneHardServerExpandableHeader(webHardConnection, horizontalPadding = 0.dp) }
+                            if (showWebSharing) item { PhoneHardServerExpandableHeader(webHardConnection, horizontalPadding = 0.dp) }
 
                             // Directory items
                             items(displayedFolders, key = { "dir_${it.relativePath}" }) { dirItem ->
@@ -8281,9 +8309,9 @@ private fun PhoneHardServerExpandableHeader(
         ) {
             Row(
                 Modifier.fillMaxWidth()
-                    .clickable(role = Role.Button, onClickLabel = if (expanded) "서버 열기 설정 접기" else "서버 열기 설정 펼치기") { expanded = !expanded }
+                    .clickable(role = Role.Button, onClickLabel = if (expanded) "웹 공유 설정 접기" else "웹 공유 설정 펼치기") { expanded = !expanded }
                     .semantics {
-                        contentDescription = if (running) "서버 열기, 웹하드 서버 실행 중 · ${connection.port}" else "서버 열기, 다른 기기에서 웹 브라우저로 폰하드에 접속합니다."
+                        contentDescription = if (running) "웹 공유 중, 연결 관리 및 중지" else "웹으로 파일 주고받기, 연결 설정 보기"
                     },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -8291,7 +8319,7 @@ private fun PhoneHardServerExpandableHeader(
                 Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
                     PackIcon(PackGlyph.PHONEHARD, null, Modifier.size(15.dp), tint = MaterialTheme.colorScheme.primary)
                 }
-                Text("서버 열기", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                Text(if (running) "웹 공유 중 · 관리" else "웹으로 파일 주고받기", fontSize = 17.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
                 if (!expanded && running) Box(Modifier.size(8.dp).background(themePalette().accent, CircleShape))
                 Spacer(Modifier.weight(1f))
                 Icon(
@@ -8330,7 +8358,7 @@ private fun PhoneHardServerExpandableHeader(
                 Icon(Icons.Default.Dns, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text("서버 열기", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                    Text(if (running) "웹 공유 중 · 관리" else "웹으로 파일 주고받기", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     Text(
                         if (connection.server != null) "웹하드 서버 실행 중 · ${connection.port}"
                         else "다른 기기에서 웹 브라우저로 폰하드에 접속합니다.",
@@ -8357,6 +8385,7 @@ private fun PhoneHardServerExpandableHeader(
 @Composable
 private fun InboxGrid(
     connection: WebHardConnectionState,
+    showWebSharing: Boolean,
     directories: List<PhoneHardItem> = emptyList(),
     files: List<InboxDisplayItem>,
     poster: Boolean,
@@ -8380,7 +8409,7 @@ private fun InboxGrid(
         verticalArrangement = Arrangement.spacedBy(if (porcelain) (if (poster) 20.dp else 12.dp) else if (poster) 20.dp else 14.dp),
         horizontalArrangement = Arrangement.spacedBy(porcelainCells?.second ?: 14.dp, Alignment.CenterHorizontally),
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }) {
+        if (showWebSharing) item(span = { GridItemSpan(maxLineSpan) }) {
             PhoneHardServerExpandableHeader(connection, horizontalPadding = 0.dp)
         }
         items(directories, key = { "dir_${it.relativePath}" }) { dirItem ->
@@ -9976,16 +10005,16 @@ private fun SettingsScreen(state: AppState, model: NasFinderViewModel, automatic
             }
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    SectionTitle("프라이버시", Icons.Default.VisibilityOff)
+                    SectionTitle("비공개 기록", Icons.Default.VisibilityOff)
                     DashboardCard {
                         val privacyOn by com.armsone.nasfinder.data.PrivacyMode.active.collectAsStateWithLifecycle()
                         Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text("프라이버시 모드", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                                Text("비공개 기록 보기", Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
                                 Switch(checked = privacyOn, onCheckedChange = { model.setPrivacyMode(it) })
                             }
                             Text(
-                                "켜면 평소 기록에 더해 비공개로 지정한 기록도 함께 보입니다. 끄면 비공개 기록이 목록에서 숨겨집니다. 앱에서 나갔다 돌아오면 홈으로 이동하고 자동으로 꺼집니다. 설정 메뉴을 길게 눌러도 바꿀 수 있습니다. " +
+                                "켜면 평소 기록에 더해 비공개로 지정한 기록도 함께 보입니다. 끄면 비공개 기록이 목록에서 숨겨집니다. 앱에서 나갔다 돌아오면 홈으로 이동하고 자동으로 꺼집니다. 설정 탭을 길게 눌러도 바꿀 수 있습니다. " +
                                     com.armsone.nasfinder.data.PrivacyMode.HONEST_NOTE,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,

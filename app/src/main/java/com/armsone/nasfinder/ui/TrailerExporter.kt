@@ -1084,7 +1084,7 @@ internal object TrailerExporter {
         exportWidth: Int,
         exportHeight: Int,
         captionBitmaps: MutableMap<SceneCaption, Bitmap>,
-    ): List<androidx.media3.common.Effect> {
+    ): List<androidx.media3.effect.OverlayEffect> {
         val normalized = caption?.normalizedOrNull() ?: return emptyList()
         val bitmap = captionBitmaps.getOrPut(normalized) {
             SceneCaptionRenderer.render(context, normalized, exportWidth, exportHeight) ?: return emptyList()
@@ -1112,7 +1112,7 @@ internal object TrailerExporter {
         return if (scene.source.isImage) {
             val rate = scene.adjustments?.rate?.takeIf { it.isFinite() && it in 0.25..4.0 } ?: 1.0
             val outputDuration = scene.length / rate
-            val plan = TrailerPhotoMotionPlanner.planMotion(
+            val plan = if (scene.freezeFrameAt != null) null else TrailerPhotoMotionPlanner.planMotion(
                 source = scene.source,
                 fit = scene.fit,
                 focusX = scene.focusX,
@@ -1135,6 +1135,7 @@ internal object TrailerExporter {
                     throw t
                 }
                 if (usedFallback) {
+                    check(!scene.requiresExactSource) { "사진 원본을 읽을 수 없습니다. 원본을 다시 연결해 주세요." }
                     thumbnailFallbackKeys.add(fullPhotoKey)
                 }
                 tempFile
@@ -1147,9 +1148,9 @@ internal object TrailerExporter {
                 exportWidth.toFloat() / exportHeight
             }
             // The camera path renders straight into the export size (zoom/pan in photo coordinates, no later crop).
-            val effectsList = listOf<androidx.media3.common.Effect>(
-                PhotoMotionGlTransformation(plan, durationUs, exportWidth, exportHeight, plannedAspect),
-            ) + TrailerAdvancedComposer.buildSceneEffects(context, scene, exportWidth, exportHeight, captionBitmaps)
+            val framing = if (plan != null) listOf(PhotoMotionGlTransformation(plan, durationUs, exportWidth, exportHeight, plannedAspect))
+                else sceneFramingVideoEffects(scene.fit, scene.focusX, scene.focusY, scene.source.width, scene.source.height, exportWidth, exportHeight)
+            val effectsList = framing + TrailerAdvancedComposer.buildSceneEffects(context, scene, exportWidth, exportHeight, captionBitmaps)
             val input = MediaItem.Builder()
                 .setUri(inputUri)
                 .setImageDurationMs((outputDuration * 1000).toLong())
@@ -1234,6 +1235,9 @@ internal object TrailerExporter {
                     duckedGain = 0.18f * musicGain,
                     fullGain = 0.85f * musicGain,
                     constantGain = 0.85f * musicGain,
+                    musicEndSeconds = if (musicPolicy == TrailerMusicPolicy.SINGLE) min(musicDurationSeconds, totalVideoDurationSeconds) else totalVideoDurationSeconds,
+                    fadeIn = musicTrack.fadeIn,
+                    fadeOut = musicTrack.fadeOut,
                 )
             )
             return Effects(audioProcessors, emptyList())
@@ -1661,6 +1665,7 @@ internal object TrailerExporter {
             } else {
                 val badScene = scenes[0]
                 val clipNum = clipOffset + 1
+                check(!badScene.requiresExactSource) { "장면 ${clipNum}의 원본을 읽을 수 없습니다. 원본을 다시 연결해 주세요." }
                 safeProgress("손상된 미디어 복구 중 ($clipNum/$totalClips 클립)…", progressStart)
 
                 val recoveredScene = try {
@@ -1837,6 +1842,8 @@ internal object TrailerExporter {
         introCard: TrailerTitleCard? = null,
         outroCard: TrailerTitleCard? = null,
         cardBackgroundSources: List<TrailerSource> = scenes.map { it.source },
+        personalMark: SceneCaption? = null,
+        logoMark: MovieLogo? = null,
         voiceovers: List<TrailerVoiceoverTake> = emptyList(),
         projectDirectory: File? = null,
         progressEndFraction: Float = 1.0f,
@@ -1852,8 +1859,7 @@ internal object TrailerExporter {
         progress: (status: String, progress: Float?) -> Unit = { _, _ -> },
     ): TrailerAdvancedComposer.BuiltTimelineComposition = withContext(Dispatchers.Main.immediate) {
         require(scenes.isNotEmpty()) { "이 장면 길이로 만들 수 있는 영상이 없습니다. 장면 길이를 줄여 주세요." }
-        val framedScenes = snapSceneLengthsToFrames(scenes)
-        val totalClips = framedScenes.size
+        val totalClips = scenes.size
         val random = Random()
         val (fullWidth, fullHeight) = format.resolveDimensions(aspectSources)
         // Same aspect at a smaller even size; every effect, caption and card is rendered for this size consistently.
@@ -1908,6 +1914,24 @@ internal object TrailerExporter {
         val directPresentation = Presentation.createForWidthAndHeight(exportWidth, exportHeight, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
 
         try {
+            val framedScenes = snapSceneLengthsToFrames(scenes.map { scene ->
+                val at = scene.freezeFrameAt ?: return@map scene
+                withContext(Dispatchers.IO) {
+                    val frameFile = File(destinationParent, "movie-last-frame-${UUID.randomUUID()}.jpg")
+                    taskOwnedTempFiles.add(frameFile)
+                    val reader = MediaMetadataRetriever()
+                    try {
+                        reader.setDataSource(scene.source.file.absolutePath)
+                        val bitmap = reader.getFrameAtTime((at * 1_000_000).toLong(), MediaMetadataRetriever.OPTION_CLOSEST)
+                            ?: error("마지막 화면을 읽을 수 없습니다.")
+                        try {
+                            frameFile.outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)) }
+                        } finally { bitmap.recycle() }
+                    } finally { reader.release() }
+                    scene.copy(source = scene.source.copy(file = frameFile, isImage = true, thumbnail = null),
+                        start = 0.0, sourceVolume = 0f)
+                }
+            })
             val groups = framedScenes.chunked(1)
             val totalGroups = groups.size
             val introCardEnabled = introCard?.enabled == true
@@ -2231,7 +2255,14 @@ internal object TrailerExporter {
                 )
             } else null
 
+            val markEffects = captionOverlayEffects(context, personalMark, exportWidth, exportHeight, mutableMapOf())
+            val endingStartUs = timelinePlan.mappings.firstOrNull { it.sceneKey == -998L }?.let { (it.outputStart * 1_000_000).toLong() }
             val built = TrailerAdvancedComposer.buildTimelineComposition(
+                finalVideoEffects = movieLogoEffects(context, logoMark, exportWidth, exportHeight) + when {
+                    endingStartUs == null -> markEffects
+                    endingStartUs <= 0L -> emptyList()
+                    else -> markEffects.map { androidx.media3.effect.TimestampWrapper(it, 0L, endingStartUs - 1) }
+                },
                 preparedClips = preparedClips,
                 exportWidth = exportWidth,
                 exportHeight = exportHeight,
@@ -2272,8 +2303,11 @@ internal object TrailerExporter {
         outroCard: TrailerTitleCard? = null,
         // Photos a card's chosen background may come from (same candidates the editor offers); missing = first/last frame.
         cardBackgroundSources: List<TrailerSource> = scenes.map { it.source },
+        personalMark: SceneCaption? = null,
+        logoMark: MovieLogo? = null,
         voiceovers: List<TrailerVoiceoverTake> = emptyList(),
         projectDirectory: File? = null,
+        requestedMovieSeconds: Double? = null,
         onSuccess: ((recoveredScenes: Int, excludedScenes: Int) -> Unit)? = null,
         // Test host only (the product preview already feeds originals directly): start on the direct-original route.
         preferDirectVideoInputs: Boolean = false,
@@ -2319,6 +2353,8 @@ internal object TrailerExporter {
                         outroCard = outroCard,
                         cardBackgroundSources = cardBackgroundSources,
                         voiceovers = voiceovers,
+                        personalMark = personalMark,
+                        logoMark = logoMark,
                         projectDirectory = projectDirectory,
                         progressEndFraction = 0.85f,
                         directVideoInputs = direct,
@@ -2379,6 +2415,12 @@ internal object TrailerExporter {
                                 else if (mime.startsWith("audio/") && audioTrackDuration < 0) audioTrackDuration = seconds
                             }
                         } finally { extractor.release() }
+                    }
+                    if (requestedMovieSeconds != null) {
+                        check(built.excludedSceneCount == 0 && abs(videoTrackDuration - requestedMovieSeconds) <= 1.0 / 30 + .002 &&
+                            abs(containerDuration - requestedMovieSeconds) <= .08) {
+                            "완성 영상이 설정한 시간과 다릅니다. 원본 연결과 길이를 확인해 주세요."
+                        }
                     }
                     val videoDuration = if (videoTrackDuration > 0) videoTrackDuration else containerDuration
                     val clipCount = built.mappings.size

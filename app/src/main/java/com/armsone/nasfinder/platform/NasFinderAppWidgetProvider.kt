@@ -16,6 +16,10 @@ class NasFinderAppWidgetProvider : AppWidgetProvider() {
         update(context, manager, appWidgetIds)
     }
 
+    override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager, appWidgetId: Int, options: android.os.Bundle) {
+        update(context, manager, intArrayOf(appWidgetId))
+    }
+
     override fun onEnabled(context: Context) {
         updateAll(context)
     }
@@ -49,6 +53,18 @@ class NasFinderAppWidgetProvider : AppWidgetProvider() {
                         context.getString(R.string.widget_open_label),
                     )
                     setOnClickPendingIntent(R.id.widget_root, pendingIntent)
+                    val wide = manager.getAppWidgetOptions(widgetId).getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH) >= 292
+                    setViewVisibility(R.id.widget_quick_actions, if (wide) android.view.View.VISIBLE else android.view.View.GONE)
+                    val right = if (wide) (208 * context.resources.displayMetrics.density).toInt() else 0
+                    setViewPadding(R.id.widget_launch, 0, 0, right, 0)
+                    listOf(
+                        R.id.widget_photo to ExternalEntryRouteParser.PHOTO_URI,
+                        R.id.widget_movie to ExternalEntryRouteParser.MOVIE_URI,
+                        R.id.widget_shot to ExternalEntryRouteParser.AISHOT_URI,
+                    ).forEach { (id, uri) ->
+                        setOnClickPendingIntent(id, PendingIntent.getActivity(context, id,
+                            NasFinderShortcuts.entryIntent(context, uri), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                    }
                 }
                 manager.updateAppWidget(widgetId, views)
             }

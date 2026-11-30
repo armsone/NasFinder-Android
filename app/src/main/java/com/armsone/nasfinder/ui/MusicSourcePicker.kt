@@ -64,7 +64,10 @@ import androidx.compose.ui.zIndex
 import com.armsone.nasfinder.model.RemoteConnection
 import com.armsone.nasfinder.model.RemoteFavorite
 import com.armsone.nasfinder.model.RemoteFileItem
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -120,7 +123,25 @@ fun UnifiedMusicPickerDialog(
     }
 
     // Network & Favorites navigation state
-    val state = model.state.value
+    val state by model.state.collectAsStateWithLifecycle()
+    var musicWeb by remember { mutableStateOf(false) }
+    var browserUrl by remember { mutableStateOf("https://pixabay.com/music/") }
+    if (musicWeb) {
+        val browser = remember { WebBrowserSessionController() }
+        DisposableEffect(browser) { onDispose { browser.close() } }
+        androidx.compose.ui.window.Dialog(onDismissRequest={musicWeb=false},
+            properties=androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth=false)) {
+            WebBrowserScreen(browser, initialUrl=browserUrl, favorites=state.browserFavorites,
+                connections=state.connections,preferredConnectionId=state.preferredId, trailerActive=true,
+                onClose={musicWeb=false},onToggleFavorite=model::toggleBrowserFavorite,
+                onSetHomepage=model::setBrowserHomepage,onEditFavorite=model::editBrowserFavorite,onDeleteFavorite=model::deleteBrowserFavorite,
+                onSaveDownloadedFile={file,name,mime ->
+                    val ok=model.importWebDownloadToInbox(file,name,mime)
+                    if(ok) phoneHardTracks=model.phoneHardAudioFiles()
+                    ok
+                },onSendDownloadedFile=model::importWebDownloadToNas,onDiscardDownloadedFile=model::discardWebDownload)
+        }
+    }
     val connections = state.connections
     val folderFavorites = remember(state.remoteFavorites) {
         state.remoteFavorites.filter { it.isDirectory }
@@ -250,6 +271,20 @@ fun UnifiedMusicPickerDialog(
                 }
             }
 
+            var samples by remember { mutableStateOf(false) }
+            if(samples) androidx.compose.material3.AlertDialog(onDismissRequest={samples=false},title={Text("한클립 기본 음악")},text={
+                Column { MovieSample.entries.forEach { sample ->
+                    TextButton({coroutineScope.launch {
+                        val track=withContext(Dispatchers.IO){sample.track(context)}
+                        samples=false; auditionController.stop(); onSelectTrack(track)
+                    }}){Text(sample.title)}
+                } }
+            },confirmButton={ TextButton({samples=false}){Text("닫기")} })
+            Row(horizontalArrangement=Arrangement.spacedBy(6.dp)) {
+                TextButton({samples=true}) {Text("기본 음악")}
+                TextButton({browserUrl="https://pixabay.com/music/";musicWeb=true}){Text("음악 브라우저")}
+                TextButton({browserUrl="https://mixkit.co/free-stock-music/";musicWeb=true}){Text("Mixkit")}
+            }
             PrimaryTabRow(
                 selectedTabIndex = selectedTabIndex,
                 modifier = Modifier.fillMaxWidth()

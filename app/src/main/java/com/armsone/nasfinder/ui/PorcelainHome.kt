@@ -9,6 +9,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -32,12 +35,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -223,6 +233,125 @@ private fun HomeSection(title: String, onViewAll: (() -> Unit)? = null, content:
  * 저장된 연결 (other saved connections).
  * Phone: single column. Tablet / wide window: PorcelainWideHost keeps the persistent sidebar beside it.
  */
+private data class StartAction(val title: String, val detail: String, val icon: androidx.compose.ui.graphics.vector.ImageVector, val open: () -> Unit)
+
+@Composable
+private fun StartActions(primary: StartAction, secondary: StartAction) {
+    val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    @Composable fun Card(action: StartAction, warm: Boolean, modifier: Modifier) {
+        val ink = if (light) { if (warm) Color(0xFF874725) else Color(0xFF195C52) }
+                  else if (warm) Color(0xFFFFDABD) else Color(0xFFB5E4D2)
+        val background = if (light) { if (warm) Color(0xFFF6E6D6) else Color(0xFFDEEBE4) }
+                         else if (warm) Color(0xFF45372F) else Color(0xFF26423B)
+        Surface(onClick = action.open, modifier = modifier, shape = RoundedCornerShape(16.dp), color = background) {
+            Row(Modifier.padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(action.icon, null, Modifier.size(28.dp), tint = ink)
+                Column(Modifier.weight(1f)) {
+                    Text(action.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = ink)
+                    Text(action.detail, style = MaterialTheme.typography.bodySmall, color = ink)
+                }
+                Icon(Icons.Default.ChevronRight, null, Modifier.size(18.dp), tint = ink)
+            }
+        }
+    }
+    BoxWithConstraints {
+        if (maxWidth >= 490.dp) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Card(primary, false, Modifier.weight(1f).fillMaxHeight()); Card(secondary, true, Modifier.weight(1f).fillMaxHeight())
+        } else Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Card(primary, false, Modifier.fillMaxWidth()); Card(secondary, true, Modifier.fillMaxWidth())
+        }
+    }
+}
+
+@Composable
+private fun HomeMovieModes(model: NasFinderViewModel) {
+    val modes = listOf(
+        Triple("일상", Icons.Default.WbSunny, MoviePresetChoice.DAILY),
+        Triple("골프", Icons.Default.SportsGolf, MoviePresetChoice.GOLF),
+        Triple("여행", Icons.Default.Flight, MoviePresetChoice.TRAVEL),
+        Triple("AI샷", Icons.Default.Videocam, null),
+    )
+    val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val columns = if (maxWidth >= (64.dp * scale + 8.dp) * 4) 4 else if (maxWidth >= 64.dp * scale * 2 + 8.dp) 2 else 1
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            modes.chunked(columns).forEach { row ->
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    row.forEach { (label, icon, preset) ->
+                        ChromeMovieMode(label, icon, capture = preset == null, light = light,
+                            modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            if (preset != null) model.chooseMoviePreset(preset, fromHome = true)
+                            else model.openAiShot(startInCapture = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Silver bevel and a fixed reflection, confined to the four movie mode buttons. */
+@Composable
+private fun ChromeMovieMode(label: String, icon: ImageVector, capture: Boolean, light: Boolean,
+                          modifier: Modifier, onClick: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val ink = if (light) Color(0xFF1C353B) else Color(0xFFF1F6F7)
+    val iconInk = if (!capture) ink else if (light) Color(0xFF793818) else Color(0xFFFFC29D)
+    val shape = RoundedCornerShape(12.dp)
+    Column(modifier.heightIn(min = 60.dp).clip(shape)
+        .drawWithCache {
+            val bevel = 1.6.dp.toPx()
+            val inset = bevel + .75.dp.toPx()
+            val corner = 12.dp.toPx()
+            val outer = Brush.linearGradient(
+                0f to Color(0xFF89969E), .17f to Color.White, .33f to Color(0xFFB8C4CA),
+                .52f to Color(0xFF52616C), .68f to Color(0xFFE2EBEF), 1f to Color(0xFF677781),
+                end = Offset(size.width * .74f, size.height))
+            val face = if (light) Brush.verticalGradient(
+                0f to Color(0xFFF9FBFC), .25f to Color(0xFFE2E8EB), .49f to Color(0xFFCFD8DD),
+                .53f to Color(0xFFC2CCD2), .77f to Color(0xFFDAE2E5), 1f to Color(0xFFF3F5F6))
+            else Brush.verticalGradient(
+                0f to Color(0xFF56636D), .24f to Color(0xFF3F4D57), .49f to Color(0xFF32404A),
+                .53f to Color(0xFF26343E), .8f to Color(0xFF35434C), 1f to Color(0xFF495660))
+            val reflection = Brush.linearGradient(
+                0f to Color.Transparent, .32f to Color.Transparent, .50f to Color.White.copy(alpha = if (light) .36f else .10f),
+                .75f to Color.White.copy(alpha = if (light) .14f else .045f), .78f to Color.Transparent,
+                start = Offset(size.width * .025f, 0f), end = Offset(size.width * .44f, size.height * .25f))
+            onDrawBehind {
+                drawRoundRect(outer, cornerRadius = CornerRadius(corner))
+                drawRoundRect(if (light) Color(0xFFB4C0C6) else Color(0xFF1D2931),
+                    topLeft = Offset(bevel, bevel), size = Size(size.width - bevel * 2, size.height - bevel * 2),
+                    cornerRadius = CornerRadius(corner - bevel))
+                val faceOrigin = Offset(inset, inset)
+                val faceSize = Size(size.width - inset * 2, size.height - inset * 2)
+                val faceCorner = CornerRadius(corner - inset)
+                drawRoundRect(face, faceOrigin, faceSize, faceCorner)
+                drawRoundRect(reflection, faceOrigin, faceSize, faceCorner, alpha = if (pressed) .4f else 1f)
+                if (pressed) drawRoundRect(Color.Black.copy(alpha = .09f), faceOrigin, faceSize, faceCorner)
+            }
+        }
+        .clickable(interactionSource = interaction, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
+        .padding(horizontal = 4.dp, vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
+        Icon(icon, null, Modifier.size(21.dp), tint = iconInk)
+        Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = ink)
+    }
+}
+
+@Composable
+private fun rememberMovieDrafts(state: AppState): Pair<List<TrailerDraft>, String?>? {
+    val draftList by produceState<Pair<List<TrailerDraft>, String?>?>(null, state.trailerDraftCount, state.trailerDraftsVersion,
+        state.trailer?.saveState, com.armsone.nasfinder.data.PrivacyMode.isActive) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            TrailerDraftStore.getAllDrafts() to TrailerDraftStore.metadataProblem()
+        }
+    }
+    return draftList
+}
+
 @Composable
 internal fun PorcelainPhoneHome(
     state: AppState,
@@ -234,9 +363,11 @@ internal fun PorcelainPhoneHome(
     onRemoveFavorite: (RemoteFavorite) -> Unit,
     onImportFiles: () -> Unit,
     modifier: Modifier = Modifier,
+    recent: Pair<List<TrailerDraft>, String?>? = rememberMovieDrafts(state),
 ) {
+    val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
     LazyColumn(
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().background(if (light) Color(0xFFF7F6F2) else MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(PhoneOuter),
         verticalArrangement = Arrangement.spacedBy(SectionGap),
     ) {
@@ -248,7 +379,26 @@ internal fun PorcelainPhoneHome(
         val isMediaTransferVisible = (state.mediaTransferActive || state.mediaTransferFailure) &&
             com.armsone.nasfinder.data.PrivacyMode.isVisible(state.mediaTransferOriginPrivate)
 
-        item {
+        item(key = "home-start") {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.widthIn(max = 760.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("영화 만들기", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
+                        color = if (light) Color(0xFF162B2C) else MaterialTheme.colorScheme.onSurface)
+                    HomeMovieModes(model)
+                    PorcelainRow("파일 찾기", PackGlyph.FOLDER, subtitle = "NAS · 클라우드 · 이 기기") {
+                        model.selectMainDestination(MainNavigationDestination.FINDER)
+                    }
+                    recent?.let { (drafts, problem) ->
+                        if (drafts.isNotEmpty() || problem != null) {
+                            PorcelainHeader("최근 작품", null)
+                            if (problem != null) Text(problem, color = MaterialTheme.colorScheme.error)
+                            drafts.take(3).forEach { draft -> CreateDraftRow(draft) { model.resumeTrailerDraft(draft) } }
+                        }
+                    }
+                }
+            }
+        }
+        if (state.remoteFavorites.isNotEmpty()) item {
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
@@ -265,24 +415,13 @@ internal fun PorcelainPhoneHome(
             }
         }
 
-        item {
+        if (state.materials.isNotEmpty() || state.pockets.any { it.id != DEFAULT_POCKET_ID }) item {
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
                     PorcelainHomeWorkbench(state = state, model = model)
-                }
-            }
-        }
-
-        item {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
-                    PorcelainVideo(state = state, model = model)
                 }
             }
         }
@@ -341,48 +480,7 @@ internal fun PorcelainPhoneHome(
             }
         }
 
-        // Home media-transfer progress is supplied by the retained transfer host.
 
-        item {
-            Box(
-                modifier = Modifier.fillMaxWidth(),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
-                    PorcelainSection(title = "대표 메뉴") {
-                        PorcelainPanel(Modifier.fillMaxWidth()) {
-                            PorcelainRow(
-                                title = "파인더",
-                                glyph = PackGlyph.FOLDER,
-                                subtitle = "파일 및 저장소 탐색",
-                                onClick = { model.selectMainDestination(MainNavigationDestination.FINDER) },
-                            )
-                            PorcelainDivider()
-                            PorcelainRow(
-                                title = "만들기",
-                                glyph = PackGlyph.VIDEO,
-                                subtitle = "영상 편집 및 제작",
-                                onClick = { model.selectMainDestination(MainNavigationDestination.VIDEO) },
-                            )
-                            PorcelainDivider()
-                            PorcelainRow(
-                                title = "도구",
-                                glyph = PackGlyph.TRANSFER,
-                                subtitle = "유틸리티 및 도구함",
-                                onClick = { model.selectMainDestination(MainNavigationDestination.TOOLS) },
-                            )
-                            PorcelainDivider()
-                            PorcelainRow(
-                                title = "설정",
-                                glyph = PackGlyph.SETTINGS,
-                                subtitle = "앱 환경 설정",
-                                onClick = { model.selectMainDestination(MainNavigationDestination.SETTINGS) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -451,7 +549,10 @@ internal fun PorcelainFinder(
         contentPadding = PaddingValues(PhoneOuter),
         verticalArrangement = Arrangement.spacedBy(SectionGap),
     ) {
-        item {
+        item(key = "finder-title") {
+            Text("파일 찾기", Modifier.fillMaxWidth(), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        }
+        if (state.remoteFavorites.isNotEmpty()) item {
             Box(
                 modifier = Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
@@ -522,20 +623,11 @@ internal fun PorcelainFinder(
                         }
                         if (netCells.isNotEmpty()) {
                             SourceGroup(cells = netCells)
-                        } else {
-                            PorcelainPanel(Modifier.fillMaxWidth()) {
-                                PorcelainRow(
-                                    title = "등록된 네트워크 연결 없음",
-                                    glyph = PackGlyph.NETWORK,
-                                    subtitle = "연결 추가 버튼을 눌러 추가하세요",
-                                    onClick = onAddNetwork,
-                                )
-                            }
                         }
                         Spacer(Modifier.height(8.dp))
                         PorcelainPanel {
                             CompactAction(
-                                title = "연결 추가·관리",
+                                title = if (netCells.isEmpty()) "첫 NAS·클라우드 연결 추가" else "연결 추가·관리",
                                 glyph = PackGlyph.ADD,
                                 modifier = Modifier.fillMaxWidth(),
                                 onClick = onAddNetwork,
@@ -563,6 +655,11 @@ internal fun PorcelainFinder(
                         }
                     }
                 }
+            }
+        }
+        if (state.remoteFavorites.isEmpty()) item {
+            PorcelainPanel(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
+                PorcelainRow("즐겨찾기", PackGlyph.FAVORITES, subtitle = "저장한 파일·폴더 바로가기") { model.show(Screen.Favorites) }
             }
         }
     }
@@ -641,12 +738,12 @@ internal fun PorcelainWideHost(
     val currentContent by rememberUpdatedState(content)
     val movableContent = remember { movableContentOf { currentContent() } }
     Column(Modifier.fillMaxSize()) {
-        if (state.screen != Screen.Dashboard && !fullscreen) MainAppHeader(state, model)
+        if (state.screen == Screen.Settings && !fullscreen) PorcelainTopBar("설정", onBack = { model.selectMainDestination(MainNavigationDestination.HOME) })
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
         val totalWidth = maxWidth
         val isLandscapeWide = isTablet && totalWidth >= 960.dp
         // Phone in landscape (smallestScreenWidthDp < 600) suppresses persistent sidebar to avoid duplicate navigation and cramped content.
-        val showSidebar = isTablet && !fullscreen
+        val showSidebar = isTablet && totalWidth >= SidebarMinWidth && !fullscreen
         val showWorkbenchPanel = isLandscapeWide && !fullscreen && state.screen != Screen.MaterialBasket && state.activeMainTab != MainNavigationDestination.WORKBENCH
         if (!showSidebar) {
             if (fullscreen || state.screen == Screen.Dashboard) movableContent()
@@ -766,7 +863,8 @@ internal fun PorcelainWideHost(
 @Composable
 internal fun rememberWideShell(): Boolean {
     val configuration = LocalConfiguration.current
-    return configuration.smallestScreenWidthDp >= 600 || LocalContext.current.applicationContext.resources.configuration.smallestScreenWidthDp >= 600
+    return configuration.screenWidthDp >= 600 && (configuration.smallestScreenWidthDp >= 600 ||
+        LocalContext.current.applicationContext.resources.configuration.smallestScreenWidthDp >= 600)
 }
 
 private val SidebarMinNaturalWidth = 180.dp
@@ -1019,11 +1117,12 @@ private fun SourceCell(
             Modifier.fillMaxSize().heightIn(min = 68.dp)
                 .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
                 .combinedClickable(
+                    role = Role.Button,
                     onClick = onClick,
                     onLongClick = longPress,
                     onLongClickLabel = longClickLabel ?: if (menu != null) "$title 연결 메뉴" else null,
                 )
-                .padding(horizontal = 10.dp, vertical = 10.dp),
+                .padding(start = 10.dp, end = if (menu != null) 42.dp else 10.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -1039,7 +1138,10 @@ private fun SourceCell(
             }
         }
         if (menu != null) {
-            Box(Modifier.align(Alignment.BottomEnd)) {
+            Box(Modifier.align(Alignment.CenterEnd)) {
+                androidx.compose.material3.IconButton(onClick = { menuOpen = true }) {
+                    Icon(Icons.Default.MoreVert, "${title} 더 보기", Modifier.size(18.dp))
+                }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) { menu { menuOpen = false } }
             }
         }
@@ -1327,19 +1429,19 @@ internal fun PorcelainTools(state: AppState, model: NasFinderViewModel, modifier
             Box(Modifier.widthIn(max = 640.dp)) {
                 PorcelainSection("도구") {
                     PorcelainPanel(Modifier.fillMaxWidth()) {
-                        PorcelainRow("사진 선별", PackGlyph.PHOTO_SELECTION) {
+                        PorcelainRow("한양 사진 선별", PackGlyph.PHOTO_SELECTION, subtitle = "비슷한 사진에서 남길 사진 고르기") {
                             model.show(Screen.PhotoSelection)
                         }
                         PorcelainDivider()
-                        PorcelainRow("미디어 전송", PackGlyph.TRANSFER) {
+                        PorcelainRow("미디어 전송", PackGlyph.TRANSFER, subtitle = "다른 기기로 사진·영상 보내기 또는 받기") {
                             model.show(Screen.PhotoTransfer)
                         }
                         PorcelainDivider()
-                        PorcelainRow("수퍼 썸네일", PackGlyph.SUPER_THUMBNAIL) {
+                        PorcelainRow("수퍼 썸네일", PackGlyph.SUPER_THUMBNAIL, subtitle = "NAS 폴더의 미리보기 만들기") {
                             model.show(Screen.SuperThumbnail)
                         }
                         PorcelainDivider()
-                        PorcelainRow("썸네일 캐시", PackGlyph.THUMBNAIL_CACHE) {
+                        PorcelainRow("썸네일 캐시", PackGlyph.THUMBNAIL_CACHE, subtitle = "기기에 저장한 미리보기 관리") {
                             model.show(Screen.ThumbnailCache)
                         }
                     }
@@ -1358,31 +1460,47 @@ internal fun PorcelainTools(state: AppState, model: NasFinderViewModel, modifier
  * The former 영상 재료 tab is the 작업대 (own top-level destination); its old destination only redirects there.
  */
 @Composable
-internal fun PorcelainVideoHub(state: AppState, model: NasFinderViewModel, modifier: Modifier = Modifier) {
+internal fun PorcelainVideoHub(state: AppState, model: NasFinderViewModel, modifier: Modifier = Modifier,
+    draftList: Pair<List<TrailerDraft>, String?>? = rememberMovieDrafts(state)) {
+    var choosingPreset by remember { mutableStateOf(false) }
+    if (choosingPreset) AlertDialog(onDismissRequest={choosingPreset=false},title={Text("영화 프리셋")},text={
+        Column { MoviePresetChoice.entries.forEach { preset ->
+            TextButton({choosingPreset=false;model.chooseMoviePreset(preset)}) { Text(preset.title+" · "+preset.description) }
+        } }
+    },confirmButton={TextButton({choosingPreset=false}){Text("닫기")}})
+    var importingFinishedMovie by remember { mutableStateOf(false) }
+    if (importingFinishedMovie) HanClipFinishedMovieImportDialog(model = model, onDismiss = { importingFinishedMovie = false })
     var showCreatePocket by remember { mutableStateOf(false) }
     var newPocketName by remember { mutableStateOf("") }
 
     val workbenchCount = state.materials.size
-    // 편집본 목록: 새 저장소 없이 기존 TrailerDraftStore.getAllDrafts()(비공개 모드 필터·최신순)를 IO에서 읽는다.
-    // 읽기 실패(metadataProblem)는 빈 목록으로 숨기지 않고 그대로 보여 준다. 이름 변경·삭제는 '편집본 전체'가 맡는다.
-    val draftList by produceState<Pair<List<TrailerDraft>, String?>?>(null, state.trailerDraftCount, state.trailerDraftsVersion, state.trailer?.saveState) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            TrailerDraftStore.getAllDrafts() to TrailerDraftStore.metadataProblem()
-        }
-    }
     LazyColumn(
-        modifier.fillMaxSize(),
+        modifier.fillMaxSize().background(if (MaterialTheme.colorScheme.background.luminance() > 0.5f) Color(0xFFF7F6F2) else MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(PhoneOuter),
         verticalArrangement = Arrangement.spacedBy(14.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         item(key = "create-make") {
-            Column(Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
-                PorcelainSection(title = "영상 만들기") {
-                    PorcelainPanel(Modifier.fillMaxWidth()) {
-                        PorcelainRow("미디어 고르기", PackGlyph.GRID) { model.chooseMediaForVideo() }
+            Column(Modifier.widthIn(max = 760.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Text("영화 만들기", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                StartActions(
+                    primary = StartAction("사진·영상 선택", "자동 초안으로 바로 보기", Icons.Default.PhotoLibrary) { model.chooseMediaForVideo() },
+                    secondary = StartAction("AiShot 스윙 촬영", "감지한 스윙을 영화에 추가", Icons.Default.Videocam) { model.openAiShot() },
+                )
+                PorcelainPanel(Modifier.fillMaxWidth()) {
+                    PorcelainRow("완성 영화 보관함", PackGlyph.VIDEO, subtitle = "포스터 · 재생 · 공유") { model.show(Screen.FinishedMovies) }
+                    PorcelainDivider()
+                    var expanded by rememberSaveable { mutableStateOf(false) }
+                    PorcelainRow(if (expanded) "영화 도구 접기" else "영화 도구 더 보기", PackGlyph.MORE,
+                        subtitle = if (expanded) null else "완성본 가져오기 · 프리셋 · 사진 선별 · 뮤직비디오",
+                        showsChevron = false) { expanded = !expanded }
+                    if (expanded) {
                         PorcelainDivider()
-                        PorcelainRow("작업대에서 가져오기", PackGlyph.VIDEO) { model.selectMainDestination(MainNavigationDestination.WORKBENCH) }
+                        PorcelainRow("한클립 완성본 가져오기", PackGlyph.IMPORT, subtitle = "내보낸 MP4를 폰하드에 보관") { importingFinishedMovie = true }
+                        PorcelainDivider()
+                        PorcelainRow("영화 프리셋", PackGlyph.VIDEO, subtitle="퀵 · 여행 · 인생 · 골프") { choosingPreset=true }
+                        PorcelainDivider()
+                        PorcelainRow("한양 사진 선별", PackGlyph.PHOTO_SELECTION) { model.show(Screen.PhotoSelection) }
                         PorcelainDivider()
                         PorcelainRow("뮤직비디오", PackGlyph.VIDEO) { model.show(Screen.LocalPhotoLibrary(LocalMediaEditIntent.MUSIC)) }
                     }
@@ -1412,7 +1530,7 @@ internal fun PorcelainVideoHub(state: AppState, model: NasFinderViewModel, modif
                     PorcelainRow(
                         "편집본 전체",
                         PackGlyph.DRAFTS,
-                        subtitle = "이름 변경 · 삭제",
+                        subtitle = "작품 모음 · 이름 변경 · 삭제",
                         trailing = { Text("${draftList?.first?.size ?: state.trailerDraftCount}개", style = HomeType.Tertiary, color = MaterialTheme.colorScheme.onSurfaceVariant) },
                         onClick = { model.show(Screen.VideoDrafts) },
                     )
@@ -1427,14 +1545,14 @@ internal fun PorcelainVideoHub(state: AppState, model: NasFinderViewModel, modif
                         PorcelainRow(
                             title = "포켓 목록",
                             glyph = PackGlyph.WORKBENCH,
-                            subtitle = "작업대 화면으로 이동",
+                            subtitle = "담아 둔 사진·영상과 폴더 열기",
                             onClick = { model.selectMainDestination(MainNavigationDestination.WORKBENCH) },
                         )
                         PorcelainDivider()
                         PorcelainRow(
                             title = "포켓 만들기",
                             glyph = PackGlyph.ADD,
-                            subtitle = "새 작업대 포켓 생성",
+                            subtitle = "재료를 따로 모을 묶음 추가",
                             onClick = {
                                 newPocketName = ""
                                 showCreatePocket = true
@@ -1501,7 +1619,7 @@ private fun CreateDraftRow(draft: TrailerDraft, modifier: Modifier = Modifier, o
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(draft.displayTitle, style = HomeType.Source, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
-                    "${if (draft.isMusicOverlayMode) "뮤직비디오" else "예고편"} · ${draft.sources.size}개 미디어",
+                    "${if (draft.isMusicOverlayMode) "뮤직비디오" else "영화 초안"} · ${draft.sources.size}개 미디어",
                     style = HomeType.Description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1653,6 +1771,10 @@ private fun PorcelainSidebar(
 }
 
 /** Shared navigation for file screens and the full-screen video editor. */
+@Composable
+internal fun porcelainNavigationWidth(state: AppState, totalWidth: Dp): Dp =
+    if (state.sidebarExpanded) rememberSidebarWidthSpec(state, totalWidth).resolve(state.sidebarWidthDp) else 72.dp
+
 @Composable
 internal fun PorcelainNavigationSidebar(
     state: AppState,

@@ -8,9 +8,43 @@
     android:padding="8dp">
 
     <ImageView
+        android:id="@+id/widget_launch"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:contentDescription="@null"
         android:scaleType="fitCenter"
         android:src="@drawable/ic_nasfinder_accessory" />
+    <LinearLayout
+        android:id="@+id/widget_quick_actions"
+        android:layout_width="wrap_content"
+        android:layout_height="match_parent"
+        android:layout_gravity="end"
+        android:orientation="horizontal"
+        android:gravity="center"
+        android:visibility="gone">
+        <TextView
+            android:id="@+id/widget_photo"
+            android:layout_width="68dp"
+            android:layout_height="48dp"
+            android:gravity="center"
+            android:text="사진"
+            android:textColor="#162B2C"
+            android:textSize="13sp" />
+        <TextView
+            android:id="@+id/widget_movie"
+            android:layout_width="68dp"
+            android:layout_height="48dp"
+            android:gravity="center"
+            android:text="영화 만들기"
+            android:textColor="#162B2C"
+            android:textSize="13sp" />
+        <TextView
+            android:id="@+id/widget_shot"
+            android:layout_width="68dp"
+            android:layout_height="48dp"
+            android:gravity="center"
+            android:text="AiShot"
+            android:textColor="#162B2C"
+            android:textSize="13sp" />
+    </LinearLayout>
 </FrameLayout>

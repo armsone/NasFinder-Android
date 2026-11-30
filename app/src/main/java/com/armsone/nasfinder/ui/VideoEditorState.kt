@@ -1,16 +1,31 @@
 package com.armsone.nasfinder.ui
 
 import android.net.Uri
+import com.armsone.nasfinder.data.PrivacyMode
 import com.armsone.nasfinder.model.RemoteConnection
 import com.armsone.nasfinder.model.RemoteFileItem
 import java.io.File
 import kotlin.math.max
 import kotlin.math.min
 
+/** Owner captured before a picker or place lookup. A mode switch invalidates it even if the user switches back. */
+internal data class MovieEditOwner(
+    val directory: File, val draftId: String?, val privateDraft: Boolean, val privateMode: Boolean, val privacyEpoch: Int,
+) : java.io.Serializable {
+    fun matches(session: TrailerSession): Boolean =
+        directory == session.directory && draftId == session.draftId && privateDraft == session.originPrivate &&
+            privateMode == PrivacyMode.isActive && privacyEpoch == PrivacyMode.epoch.value && PrivacyMode.isVisible(privateDraft)
+}
+
+internal fun TrailerSession.movieEditOwner() =
+    MovieEditOwner(directory, draftId, originPrivate, PrivacyMode.isActive, PrivacyMode.epoch.value)
+
 /** Shortest trim a video scene may have (or the whole clip when the source itself is shorter). */
 internal const val MIN_EDITOR_VIDEO_SCENE_SECONDS = 0.2
 internal const val MIN_EDITOR_PHOTO_SCENE_SECONDS = 0.2
-internal const val MAX_EDITOR_PHOTO_SCENE_SECONDS = 30.0
+// Keep short holds easy to scrub. A longer hold typed into the editor remains reachable on the slider.
+internal fun photoDurationSliderRange(seconds: Double) =
+    MIN_EDITOR_PHOTO_SCENE_SECONDS.toFloat()..max(30.0, seconds).toFloat()
 
 /**
  * One scene of the current project. Scenes are separate from source files: the same source may appear in several
@@ -36,6 +51,10 @@ data class EditorScene(
     val budgetExcluded: Boolean = false,
     // Explicit whole-manual protection lock.
     val automationProtected: Boolean = false,
+    val freezeFrameAt: Double? = null,
+    val priorSelectedStart: Double? = null,
+    val priorSelectedLength: Double? = null,
+    val hiddenForFullRange: Boolean = false,
     // Individual field categories modified by user.
     val manual: ManualFields = ManualFields.NONE,
     // Clip adjustments (speed rate, color adjustments, keyframes, transitions, timed caption cues, suppressions).
@@ -45,28 +64,28 @@ data class EditorScene(
         get() = fit == SceneFit.FIT || focusX != 0f || focusY != 0f
 
     val timingProtected: Boolean
-        get() = automationProtected || manual.contains(ManualField.TIMING)
+        get() = manual.contains(ManualField.TIMING)
 
     val exclusionProtected: Boolean
-        get() = automationProtected || manual.contains(ManualField.EXCLUSION)
+        get() = manual.contains(ManualField.EXCLUSION)
 
     val orderProtected: Boolean
-        get() = automationProtected || manual.contains(ManualField.ORDER)
+        get() = manual.contains(ManualField.ORDER)
 
     val audioProtected: Boolean
-        get() = automationProtected || manual.contains(ManualField.AUDIO)
+        get() = manual.contains(ManualField.AUDIO)
 
     val framingProtected: Boolean
-        get() = automationProtected || manual.contains(ManualField.FRAMING)
+        get() = manual.contains(ManualField.FRAMING)
 
     val captionProtected: Boolean
-        get() = automationProtected || manual.contains(ManualField.CAPTION)
+        get() = manual.contains(ManualField.CAPTION)
 
     val hasManualContent: Boolean
-        get() = automationProtected || manual.hasManualContent()
+        get() = manual.hasManualContent()
 
     val isPureAutomatic: Boolean
-        get() = !automationProtected && manual.isEmpty()
+        get() = manual.isEmpty()
 
     fun hardAnchorSpan(): Pair<Double, Double>? {
         if (timingProtected) {
@@ -121,10 +140,15 @@ data class EditorProject(
     // The clip row's last choice was a number (1, 2, 4, 6, −/+ or the slider), not 추천: video cuts keep exactly that length, so
     // every budget (whole length or music length) only caps them and never stretches them back.
     val clipChoiceExplicit: Boolean = false,
+    val defaultSceneSeconds: Double? = null,
+    val exactMovieTiming: Boolean = false,
     // Voiceover recording takes for this project.
     val voiceovers: List<TrailerVoiceoverTake> = emptyList(),
     // Default/batch caption style for the project.
     val batchCaption: SceneCaption? = null,
+    val personalMark: SceneCaption? = null,
+    val logoMark: MovieLogo? = null,
+    val photoGroupInterval: Int = 6,
 ) {
     fun scene(key: Long): EditorScene? = scenes.firstOrNull { it.key == key }
 
@@ -132,9 +156,18 @@ data class EditorProject(
         get() {
             val fullMappings = canonicalClipMappings(includeCards = true)
             val canonicalVisualEnd = fullMappings.maxOfOrNull { it.outputStart + it.outputDuration } ?: 0.0
+            if (exactMovieTiming) return canonicalVisualEnd
             val voiceFloor = voiceovers.mapNotNull { it.requiredOutputEnd() }.maxOrNull() ?: 0.0
             return max(canonicalVisualEnd, voiceFloor)
         }
+
+    fun voiceoversForPlayback(): List<TrailerVoiceoverTake> {
+        if (!exactMovieTiming) return voiceovers
+        val end = totalDuration
+        return voiceovers.mapNotNull { take ->
+            take.effectivePlacement(end)?.let { take.copy(outputStart = it.outputStart, sourceIn = it.sourceIn, sourceOut = it.sourceOut) }
+        }
+    }
 
     fun toTrailerScenes(sources: List<TrailerSource>): List<TrailerScene> {
         val byId = sources.associateBy { it.id }
@@ -151,7 +184,7 @@ data class EditorProject(
                 isImage = false,
             )
             // Same exact-window contract as fit/redistribute: floor 1/30*rate, real source limit, manual anchors; no policy-minimum re-inflation.
-            val bounds = resolveSceneDurationBounds(scene, source)
+            val bounds = if (exactMovieTiming || scene.automationProtected || scene.freezeFrameAt != null) scene.movieTimeBounds(source) else resolveSceneDurationBounds(scene, source)
             val safeStart = if (bounds.safeStart.isFinite()) bounds.safeStart else scene.start
             val safeLength = if (bounds.currentLen.isFinite() && bounds.currentLen > 0.0) bounds.currentLen else scene.length
             TrailerScene(
@@ -168,7 +201,8 @@ data class EditorProject(
                 adjustments = scene.adjustments,
                 sceneKey = scene.key,
                 manual = scene.manual,
-                automationProtected = scene.automationProtected,
+                freezeFrameAt = scene.freezeFrameAt,
+                requiresExactSource = exactMovieTiming,
             )
         }
     }
@@ -307,10 +341,10 @@ fun sourceDeltaForOutput(scene: EditorScene, outputDelta: Double): Double {
     return outputDelta * rate
 }
 
-/** Keeps a scene window inside the actual source: video trims within its duration, photos within 0.2…30s. */
+/** Video trims must fit the source. A still can fill the supported movie duration. */
 internal fun clampSceneWindow(source: TrailerSource, start: Double, length: Double): Pair<Double, Double> {
     val safeLength = if (length.isFinite()) length else MIN_EDITOR_PHOTO_SCENE_SECONDS
-    if (source.isImage) return 0.0 to safeLength.coerceIn(MIN_PHOTO_SCENE_DURATION, MAX_EDITOR_PHOTO_SCENE_SECONDS)
+    if (source.isImage) return 0.0 to safeLength.coerceIn(MIN_PHOTO_SCENE_DURATION, MAX_TRAILER_TOTAL_SECONDS)
     val duration = source.duration.takeIf { it.isFinite() && it > 0.0 }
         ?: return start.coerceAtLeast(0.0) to safeLength.coerceAtLeast(MIN_PHOTO_SCENE_DURATION)
     val minLength = min(MIN_EDITOR_VIDEO_SCENE_SECONDS, duration)
@@ -380,6 +414,21 @@ internal data class SceneDurationBounds(
     val isFixed: Boolean,
 )
 
+private fun EditorScene.movieWindowStart(proposed: Double, length: Double, duration: Double): Double {
+    val center = if (actionStart != null && actionEnd != null) (actionStart + actionEnd) / 2 else return proposed
+    return proposed.coerceIn(center - length, center).coerceIn(0.0, (duration - length).coerceAtLeast(0.0))
+}
+
+internal fun EditorScene.movieTimeBounds(source: TrailerSource?): SceneDurationBounds {
+    val rate = adjustments?.rate?.takeIf { it in .25..4.0 } ?: 1.0
+    val cap = if (source?.isImage == true || freezeFrameAt != null) MAX_TRAILER_TOTAL_SECONDS else source?.duration ?: length
+    val maxLength = cap.coerceAtLeast(.000001)
+    val floor = (rate / 30.0).coerceAtMost(maxLength)
+    val used = length.coerceIn(floor, maxLength)
+    return SceneDurationBounds(if (source?.isImage == true || freezeFrameAt != null) 0.0 else start.coerceIn(0.0,maxLength-used),
+        floor, maxLength, used, false)
+}
+
 internal fun resolveSceneDurationBounds(scene: EditorScene, source: TrailerSource?): SceneDurationBounds {
     val rate = scene.adjustments?.rate?.takeIf { it.isFinite() && it in 0.25..4.0 } ?: 1.0
     val frameFloor = (1.0 / 30.0) * rate
@@ -404,9 +453,9 @@ internal fun resolveSceneDurationBounds(scene: EditorScene, source: TrailerSourc
         )
     }
     if (source.isImage) {
-        val hardLen = scene.hardAnchorLength(MAX_EDITOR_PHOTO_SCENE_SECONDS)
+        val hardLen = scene.hardAnchorLength(MAX_TRAILER_TOTAL_SECONDS)
         val minLen = max(frameFloor, hardLen)
-        val maxLen = MAX_EDITOR_PHOTO_SCENE_SECONDS
+        val maxLen = MAX_TRAILER_TOTAL_SECONDS
         val curLen = (if (scene.length.isFinite()) scene.length else minLen).coerceIn(minLen, maxLen)
         return SceneDurationBounds(
             safeStart = 0.0,
@@ -502,6 +551,8 @@ internal fun redistributeManualTotal(
     project: EditorProject,
     sources: List<TrailerSource>,
     targetTotal: Double,
+    allowEarlierStart: Boolean = false,
+    explicitMovieTime: Boolean = false,
 ): Pair<List<EditorScene>, Double> {
     if (project.scenes.isEmpty() || !targetTotal.isFinite() || targetTotal <= 0.0) {
         return project.scenes to project.bodyDuration()
@@ -511,7 +562,13 @@ internal fun redistributeManualTotal(
         return project.scenes to 0.0
     }
     val sourcesById = sources.associateBy { it.id }
-    val sceneBounds = project.scenes.map { resolveSceneDurationBounds(it, sourcesById[it.sourceId]) }
+    val sceneBounds = project.scenes.map { scene ->
+        val source = sourcesById[scene.sourceId]
+        val bounds = if (explicitMovieTime) scene.movieTimeBounds(source) else resolveSceneDurationBounds(scene, source)
+        if (allowEarlierStart && !bounds.isFixed && source != null && !source.isImage && source.hasValidDuration)
+            bounds.copy(maxLen = max(bounds.maxLen, source.duration))
+        else bounds
+    }
     val rates = project.scenes.map { it.adjustments?.rate?.takeIf { r -> r.isFinite() && r in 0.25..4.0 } ?: 1.0 }
     val transitions = project.scenes.map { it.adjustments?.transition?.dissolveDuration?.takeIf { t -> t.isFinite() && t > 0.0 } ?: 0.0 }
     val outroDur = if (project.outroCard.enabled) project.outroCard.clampedDuration() else 0.0
@@ -642,16 +699,18 @@ internal fun redistributeManualTotal(
             val b = sceneBounds[i]
             val source = sourcesById[scene.sourceId]
             val (safeStart, safeLen) = if (source != null && !b.isFixed) {
-                if (source.isImage) {
+                if (source.isImage || scene.freezeFrameAt != null) {
                     // Exact output-frame floor (scaled by rate) and the manual anchor end survive; no policy-minimum re-expansion.
-                    0.0 to candidateLengths[i].coerceIn(b.minLen, max(b.minLen, MAX_EDITOR_PHOTO_SCENE_SECONDS))
+                    0.0 to candidateLengths[i].coerceIn(b.minLen, max(b.minLen, MAX_TRAILER_TOTAL_SECONDS))
                 }
                 else {
                     // One output frame (scaled to source by the rate) is the floor; never re-expand to MIN_EDITOR_VIDEO_SCENE_SECONDS.
                     val duration = source.duration
                     val floor = min(b.minLen, duration)
                     val len = candidateLengths[i].coerceIn(floor, max(floor, duration))
-                    val ks = scene.startKeepingAction(b.safeStart.coerceIn(0.0, max(0.0, duration - len)), len, duration)
+                    val proposed = b.safeStart.coerceIn(0.0, max(0.0, duration - len))
+                    val ks = if (explicitMovieTime) scene.movieWindowStart(proposed, len, duration)
+                        else scene.startKeepingAction(proposed, len, duration)
                     ks.coerceIn(0.0, max(0.0, duration - len)) to len
                 }
             } else {
@@ -750,8 +809,8 @@ sealed interface EditorAddCandidate {
         override val name get() = item.originalFilename
     }
 
-    data class LocalUri(val uri: Uri, override val name: String, override val isVideo: Boolean, val captureTimeMillis: Long = 0L) : EditorAddCandidate {
-        override val originKey get() = editorOriginLocal(uri.toString())
+    data class LocalUri(val uri: Uri, override val name: String, override val isVideo: Boolean, val captureTimeMillis: Long = 0L, val captureOrigin: String? = null) : EditorAddCandidate {
+        override val originKey get() = captureOrigin ?: editorOriginLocal(uri.toString())
     }
 
     data class WebFile(val file: File, override val name: String, override val isVideo: Boolean) : EditorAddCandidate {

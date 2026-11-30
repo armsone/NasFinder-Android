@@ -132,6 +132,30 @@ class EditorOrderRegressionTest {
     }
 
     @Test
+    fun reapplyingDraftKeepsManualCutActionAndUndoSnapshot() {
+        val video = makeSource(0, "swing.mp4", 1000L, 1000L)
+        val photo = makeSource(1, "photo.jpg", 2000L, 2000L).copy(isImage = true)
+        val locked = EditorScene(11, video.id, 1.25, 2.0, sourceVolume = 0.35f,
+            manual = ManualFields.NONE.with(ManualField.TIMING, ManualField.AUDIO))
+        val swing = EditorScene(12, video.id, 5.0, 3.0, actionStart = 5.75, actionEnd = 7.75)
+        val automatic = EditorScene(13, photo.id, 0.0, 9.5)
+        val project = EditorProject(listOf(locked, swing, automatic), autoPlan = false)
+        val session = TrailerSession(directory = video.file.parentFile!!, editor = project, sources = listOf(video, photo))
+        val updated = session.reapplyingDraftRecommendation()
+        val scenes = updated.editor!!.scenes
+        assertEquals(project.scenes.map { it.key }, scenes.map { it.key })
+        assertEquals(locked, scenes[0])
+        assertEquals(swing.actionStart, scenes[1].actionStart)
+        assertEquals(swing.actionEnd, scenes[1].actionEnd)
+        assertTrue(scenes[1].start <= 5.75 && scenes[1].start + scenes[1].length >= 7.75)
+        assertTrue(scenes[2].length < automatic.length)
+        val history = EditorHistory()
+        history.record(session.editorSnapshot())
+        assertEquals(session.editorSnapshot(), history.undo(updated.editorSnapshot()))
+        assertEquals(updated.editorSnapshot(), history.redo(session.editorSnapshot()))
+    }
+
+    @Test
     fun testDraftOrderModeStoreRoundTrip() {
         val tempDir = File(System.getProperty("java.io.tmpdir"), "draft_store_test_${System.currentTimeMillis()}").also { it.mkdirs() }
         try {

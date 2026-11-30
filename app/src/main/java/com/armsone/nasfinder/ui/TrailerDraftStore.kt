@@ -34,6 +34,9 @@ data class TrailerDraft(
     // 비공개 편집본(기본 false, 예전 데이터와 같다). 비공개 입력이 한 번 들어오면 풀리지 않는 오염 플래그이며
     // 출력(폰하드 파일)·컬렉션 영상으로 이어진다. 공개로 되돌리는 것은 사용자의 명시적 전환뿐이다.
     val isPrivate: Boolean = false,
+    val memo: String = "",
+    val pinned: Boolean = false,
+    val isTrailerPreview: Boolean = false,
 ) {
     val displayTitle: String get() {
         if (!customTitle.isNullOrBlank()) return customTitle
@@ -42,8 +45,9 @@ data class TrailerDraft(
             "뮤직비디오 (${sources.size}개 미디어 · $musicName)"
         } else {
             val validOutput = output?.takeIf { it.exists() && it.length() > 0 }
-            if (validOutput != null) "완성된 예고편 (${sources.size}개 미디어)"
-            else "예고편 편집 (${sources.size}개 미디어)"
+            val kind = if (isTrailerPreview) "예고편" else "영화"
+            if (validOutput != null) "완성된 ${kind} (${sources.size}개 미디어)"
+            else "${kind} 편집 (${sources.size}개 미디어)"
         }
     }
 
@@ -131,7 +135,7 @@ object TrailerDraftStore {
         if (existing != null) drafts.remove(existing.id)
         // 오염은 저장 중에도 풀리지 않는다. 프라이버시 모드에서 새로 생긴 편집본은 비공개로 시작한다.
         val tainted = draft.isPrivate || existing?.isPrivate == true || (existing == null && PrivacyMode.isActive)
-        val updated = draft.copy(migrationIssue = null, isPrivate = tainted)
+        val updated = draft.copy(migrationIssue = null, isPrivate = tainted, memo = existing?.memo ?: draft.memo, pinned = existing?.pinned ?: draft.pinned)
         drafts[draft.id] = updated
         val replaceRaw = existing?.id?.let { acceptedRawRecords[it] }
         if (!persistDraftsToDisk(DraftMutation.Upsert(updated, replaceRaw = replaceRaw, oldDraftId = existing?.id))) {
@@ -156,7 +160,7 @@ object TrailerDraftStore {
     /** 지금 모드에서 보이는 편집본. */
     @Synchronized
     fun getAllDrafts(): List<TrailerDraft> {
-        return drafts.values.filter { PrivacyMode.isVisible(it.isPrivate) }.sortedByDescending { it.timestamp }
+        return drafts.values.filter { PrivacyMode.isVisible(it.isPrivate) }.sortedWith(compareByDescending<TrailerDraft> { it.pinned }.thenByDescending { it.timestamp })
     }
 
     /** 비공개를 포함한 전체 편집본(정리·소유권 계산용). 화면 목록에는 쓰지 않는다. */
@@ -253,6 +257,17 @@ object TrailerDraftStore {
             if (drafts.values.none { sameDirectory(it.directory, newDir) }) safeDeletePrivateTrailerDirectory(newDir)
             null
         }
+    }
+
+    @Synchronized
+    fun changeNotes(id: String, memo: String?, pinned: Boolean?, scope: Boolean): Boolean {
+        if (scope != PrivacyMode.isActive) return false
+        val original = draft(id) ?: return false
+        val changed = original.copy(memo = memo ?: original.memo, pinned = pinned ?: original.pinned)
+        drafts[id] = changed
+        if (persistDraftsToDisk(DraftMutation.Upsert(changed, replaceRaw = acceptedRawRecords[id], oldDraftId = id))) return true
+        drafts[id] = original
+        return false
     }
 
     @Synchronized
@@ -656,7 +671,11 @@ object TrailerDraftStore {
         }
         if (scene.excluded) put("excluded", true)
         if (scene.budgetExcluded) put("budgetExcluded", true)
-        put("automationProtected", scene.automationProtected)
+        if (scene.automationProtected) put("automationProtected", true)
+        scene.freezeFrameAt?.let { put("freezeFrameAt", it) }
+        scene.priorSelectedStart?.let { put("priorSelectedStart",it) }
+        scene.priorSelectedLength?.let { put("priorSelectedLength",it) }
+        if (scene.hiddenForFullRange) put("hiddenForFullRange",true)
         if (!scene.manual.isEmpty()) put("manual", scene.manual.rawMask)
         scene.adjustments?.let { put("adjustments", it.toJson()) }
     }
@@ -664,6 +683,7 @@ object TrailerDraftStore {
     private fun draftJson(draft: TrailerDraft) = JSONObject().apply {
         put("id", draft.id)
         put("isMusicOverlayMode", draft.isMusicOverlayMode)
+        put("isTrailerPreview", draft.isTrailerPreview)
         put("directory", draft.directory.absolutePath)
         put("total", draft.total)
         put("clipLength", draft.clipLength)
@@ -677,6 +697,8 @@ object TrailerDraftStore {
         put("orderMode", draft.orderMode ?: "추가순")
         put("timestamp", draft.timestamp)
         put("customTitle", draft.customTitle ?: "")
+        if (draft.memo.isNotEmpty()) put("memo", draft.memo)
+        if (draft.pinned) put("pinned", true)
         if (draft.isPrivate) put("isPrivate", true)
         draft.revision?.let { put("revision", it) }
         draft.outputRevision?.let { put("outputRevision", it) }
@@ -684,6 +706,8 @@ object TrailerDraftStore {
             put("musicFile", track.file.absolutePath)
             put("musicName", track.name)
             put("musicDuration", track.durationSeconds)
+            put("musicFadeIn", track.fadeIn)
+            put("musicFadeOut", track.fadeOut)
         }
         draft.editor?.let { editor ->
             put("editor", JSONObject().apply {
@@ -691,8 +715,10 @@ object TrailerDraftStore {
                 put("musicVolume", editor.musicVolume.toDouble())
                 put("nextKey", editor.nextKey)
                 put("scenes", JSONArray().apply { editor.scenes.forEach { put(sceneJson(it)) } })
+                if (editor.exactMovieTiming) put("exactMovieTiming", true)
                 editor.budgetTarget?.let { put("budgetTarget", it) }
                 if (editor.clipChoiceExplicit) put("clipChoiceExplicit", true)
+                editor.defaultSceneSeconds?.let { put("defaultSceneSeconds", it) }
                 if (editor.budgetReserve.isNotEmpty()) {
                     put("budgetReserve", JSONArray().apply { editor.budgetReserve.forEach { put(sceneJson(it)) } })
                     put("budgetOrder", JSONArray().apply { editor.budgetOrder.forEach { put(it) } })
@@ -706,6 +732,9 @@ object TrailerDraftStore {
                 if (editor.voiceovers.isNotEmpty()) {
                     put("voiceovers", JSONArray().apply { editor.voiceovers.forEach { put(it.toJson()) } })
                 }
+                editor.personalMark?.let { put("personalMark", it.toJson()) }
+                editor.logoMark?.let { put("logoMark", it.toJson()) }
+                if(editor.photoGroupInterval!=6) put("photoGroupInterval",editor.photoGroupInterval)
                 editor.batchCaption?.let { put("batchCaption", it.toJson()) }
             })
         }
@@ -723,6 +752,7 @@ object TrailerDraftStore {
                 put("photoDurationRatio", src.photoDurationRatio)
                 put("photoPolicyVersion", src.photoPolicyVersion)
                 src.originKey?.let { put("originKey", it) }
+                src.motionChoice?.let { put("motionChoice", it) }
                 if (src.isImportant) put("isImportant", true)
                 storedAnalysisJson(src.analysis)?.let { put("analysis", it) }
             })
@@ -898,7 +928,14 @@ object TrailerDraftStore {
         val directory = File(dirPath)
         val outPath = obj.optString("output")
         val musicTrack = obj.optString("musicFile").takeIf { it.isNotBlank() }?.let(::File)
-            ?.let { TrailerMusicTrack(it, obj.optString("musicName", it.name), AudioAnalysisService.playableMusicSeconds(it, obj.optDouble("musicDuration", 0.0))) }
+            ?.let { file ->
+                TrailerMusicTrack(
+                    file, obj.optString("musicName", file.name),
+                    AudioAnalysisService.playableMusicSeconds(file, obj.optDouble("musicDuration", 0.0)),
+                    fadeIn = obj.optBoolean("musicFadeIn", false),
+                    fadeOut = obj.optBoolean("musicFadeOut", false),
+                )
+            }
 
         val sourcesArr = obj.optJSONArray("sources") ?: return null
         val sources = mutableListOf<TrailerSource>()
@@ -920,6 +957,7 @@ object TrailerDraftStore {
                     photoDurationRatio = sObj.optDouble("photoDurationRatio", DEFAULT_PHOTO_DURATION_RATIO),
                     photoPolicyVersion = sObj.optInt("photoPolicyVersion", 1),
                     originKey = sObj.optString("originKey").takeIf { it.isNotBlank() },
+                    motionChoice = sObj.optString("motionChoice").takeIf { it == "still" || it == "video" },
                     isImportant = sObj.optBoolean("isImportant", false),
                 )
             )
@@ -934,7 +972,6 @@ object TrailerDraftStore {
                 if (sourceId !in sourceIds) return@mapNotNull null
                 val isExcluded = sc.optBoolean("excluded", false)
                 val budgetFlag = sc.optBoolean("budgetExcluded", false)
-                val isAutoProtected = if (sc.has("automationProtected")) sc.optBoolean("automationProtected") else true
                 val manualFields = if (sc.has("manual")) ManualFields.fromInt(sc.optInt("manual", 0)) else ManualFields.NONE
                 val adjustments = sc.optJSONObject("adjustments")?.let { TrailerClipAdjustments.fromJson(it) }
 
@@ -952,7 +989,11 @@ object TrailerDraftStore {
                     actionEnd = storedActionInterval(sc)?.second,
                     excluded = isExcluded,
                     budgetExcluded = isExcluded && budgetFlag,
-                    automationProtected = isAutoProtected,
+                    automationProtected = sc.optBoolean("automationProtected", false),
+                    freezeFrameAt = sc.optDouble("freezeFrameAt").takeIf { it.isFinite() && it >= 0.0 },
+                    priorSelectedStart = sc.optDouble("priorSelectedStart").takeIf { it.isFinite() },
+                    priorSelectedLength = sc.optDouble("priorSelectedLength").takeIf { it.isFinite() && it > 0.0 },
+                    hiddenForFullRange = sc.optBoolean("hiddenForFullRange"),
                     manual = manualFields,
                     adjustments = adjustments,
                 ).let { scene ->
@@ -985,16 +1026,23 @@ object TrailerDraftStore {
                 outroCard = outroCard,
                 budgetReserve = budgetReserve,
                 budgetOrder = if (budgetReserve.isEmpty()) emptyList() else budgetOrder,
+                exactMovieTiming = editorObj.optBoolean("exactMovieTiming"),
                 budgetTarget = editorObj.optDouble("budgetTarget", Double.NaN).takeIf { it.isFinite() && it > 0.0 },
                 clipChoiceExplicit = editorObj.optBoolean("clipChoiceExplicit", false),
+                defaultSceneSeconds = editorObj.optDouble("defaultSceneSeconds", Double.NaN)
+                    .takeIf { it.isFinite() && it in (1.0 / 30.0)..MAX_TRAILER_TOTAL_SECONDS },
                 voiceovers = voiceovers,
                 batchCaption = batchCaption,
+                personalMark = sceneCaptionFromJson(editorObj.optJSONObject("personalMark")),
+                logoMark = editorObj.optJSONObject("logoMark")?.let(MovieLogo::fromJson),
+                photoGroupInterval = editorObj.optInt("photoGroupInterval",6).coerceIn(1,20),
             )
         }
 
         return TrailerDraft(
             id = id,
             isMusicOverlayMode = obj.optBoolean("isMusicOverlayMode", false),
+            isTrailerPreview = obj.optBoolean("isTrailerPreview", false),
             directory = directory,
             sources = sources,
             total = obj.optDouble("total", 0.0),
@@ -1014,6 +1062,8 @@ object TrailerDraftStore {
             revision = if (obj.has("revision")) obj.optLong("revision") else null,
             outputRevision = if (obj.has("outputRevision")) obj.optLong("outputRevision") else null,
             isPrivate = obj.optBoolean("isPrivate", false),
+            memo = obj.optString("memo"),
+            pinned = obj.optBoolean("pinned"),
         )
     }
 }

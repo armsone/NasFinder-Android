@@ -62,12 +62,12 @@ private const val CARD_OUTRO_KEY = -998L
 
 internal fun previewKeyOf(session: TrailerSession): List<Any?> = listOf(
     session.directory.absolutePath, session.revision, session.musicTrack?.file?.absolutePath, session.musicPolicy,
-    session.musicFitCount, session.autoDucking, session.editor?.musicVolume,
+    session.musicFitCount, session.autoDucking, session.editor?.musicVolume, session.musicTrack?.fadeIn, session.musicTrack?.fadeOut,
 )
 
 /** Edits the raw source frame cannot show (rate, color, keyframes, dissolve, timed cues, voice takes) need the composed frame. */
 private fun TrailerSession.needsComposedPreview(): Boolean =
-    editor?.let { p -> p.voiceovers.isNotEmpty() || p.scenes.any { !it.excluded && it.adjustments != null } } == true
+    editor?.let { p -> p.personalMark != null || p.logoMark?.enabled == true || p.voiceovers.isNotEmpty() || p.scenes.any { !it.excluded && (it.adjustments != null || it.freezeFrameAt != null) } } == true
 
 private const val PAUSED_PREPARE_DEBOUNCE_MS = 600L
 
@@ -180,7 +180,9 @@ internal fun ProjectPreviewEngine(
                     introCard = s.editor?.introCard?.takeIf { it.enabled },
                     outroCard = s.editor?.outroCard?.takeIf { it.enabled },
                     cardBackgroundSources = (s.scenes.map { it.source } + s.sources).distinctBy { it.id },
-                    voiceovers = s.editor?.voiceovers.orEmpty(),
+                    voiceovers = s.editor?.voiceoversForPlayback().orEmpty(),
+                    personalMark = s.editor?.personalMark,
+                    logoMark = s.editor?.logoMark,
                     projectDirectory = s.directory,
                     directVideoInputs = true,
                     recoverySceneKeys = recovery,

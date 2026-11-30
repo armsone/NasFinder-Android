@@ -21,6 +21,10 @@
     <!-- Android 17(targetSdk 37)+: 같은 네트워크의 NAS와 통신하거나 폰하드 "서버 열기"를 쓰려면 로컬 네트워크 접근 권한이 필요하다. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
@@ -67,6 +71,10 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:host="webhard" android:scheme="nasfinder" />
                 <data android:host="browser" android:scheme="nasfinder" />
+                <data android:host="movie" android:scheme="nasfinder" />
+                <data android:host="quick-movie" android:scheme="nasfinder" />
+                <data android:host="photos" android:scheme="nasfinder" />
+                <data android:host="aishot" android:scheme="nasfinder" />
             </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

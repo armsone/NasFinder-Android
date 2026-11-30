@@ -8,7 +8,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.ensureActive
 
 /** Read-only, seek-based inspection. Only a selected preview's video range is copied. */
@@ -168,14 +167,7 @@ internal object LocalMotionPhotoReader {
     }
 
     private fun xmpVideoLength(bytes: ByteArray): Long? = runCatching {
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = true
-            setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
-            setFeature("http://xml.org/sax/features/external-general-entities", false)
-            setFeature("http://xml.org/sax/features/external-parameter-entities", false)
-            isExpandEntityReferences = false
-        }
-        val document = factory.newDocumentBuilder().parse(bytes.inputStream())
+        val document = MotionPhotoCodec.readXmpDocument(bytes)
         val camera = "http://ns.google.com/photos/1.0/camera/"
         val item = "http://ns.google.com/photos/1.0/container/item/"
         val elements = document.getElementsByTagName("*")

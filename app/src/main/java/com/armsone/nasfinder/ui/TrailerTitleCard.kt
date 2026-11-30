@@ -22,6 +22,9 @@ data class TrailerTitleCard(
     val backgroundTimestamp: Double? = null,
     val titleStyle: SceneCaption? = null,
     val subtitleStyle: SceneCaption? = null,
+    val travelTheme: EndingInfoCardTheme? = null,
+    val travelVariation: Int = 0,
+    val travelMoments: List<JourneyMoment> = emptyList(),
 ) {
     /** The chosen source among [candidates], or null (missing/not readable) so callers fall back to first/last frame. */
     fun resolveBackgroundSource(candidates: Iterable<TrailerSource>): TrailerSource? {
@@ -56,6 +59,10 @@ data class TrailerTitleCard(
     )
 
     fun toJson(): JSONObject = JSONObject().apply {
+        travelTheme?.let { theme ->
+            put("travelTheme", theme.name); put("travelVariation", travelVariation)
+            put("travelMoments", org.json.JSONArray(travelMoments.map { it.toJson() }))
+        }
         put("enabled", enabled)
         put("title", title)
         put("subtitle", subtitle)
@@ -79,6 +86,11 @@ data class TrailerTitleCard(
             } else null
             return TrailerTitleCard(
                 enabled = obj.optBoolean("enabled", false),
+                travelTheme = EndingInfoCardTheme.entries.find { it.name == obj.optString("travelTheme") },
+                travelVariation = obj.optInt("travelVariation"),
+                travelMoments = obj.optJSONArray("travelMoments")?.let { moments ->
+                    List(moments.length()) { JourneyMoment.fromJson(moments.getJSONObject(it)) }
+                }.orEmpty(),
                 title = obj.optString("title", ""),
                 subtitle = obj.optString("subtitle", ""),
                 duration = if (rawDuration.isFinite()) rawDuration.coerceIn(1.0, 10.0) else 3.0,
@@ -169,6 +181,7 @@ object TrailerTitleCardRenderer {
         bodyCaption: SceneCaption? = null,
     ): Bitmap? {
         if (width <= 0 || height <= 0) return null
+        if (card.travelTheme != null) return EndingInfoCardRenderer.render(context,card,sourceBitmap,width,height,bodyCaption)
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 

@@ -15,6 +15,7 @@ data class CollectionItem(
     val durationSeconds: Double,
     val timestamp: Long = System.currentTimeMillis(),
     val isPinned: Boolean = false,
+    val memo: String = "",
     val posterFilePath: String? = null,
     val isReference: Boolean = false,
     val sourceUri: String? = null,
@@ -31,6 +32,7 @@ data class CollectionItem(
     val referenceGranted: Boolean = false,
     // 비공개 영상(기본 false, 예전 데이터와 같다). 포스터·복사본 파일은 이 레코드에 종속이라 따로 표시하지 않는다.
     val isPrivate: Boolean = false,
+    val inFinishedLibrary: Boolean = false,
 ) {
     /** A content:// reference kept only because a persistable read grant was actually obtained. */
     val isContentReference: Boolean get() = isReference && localFilePath.startsWith("content://")
@@ -180,6 +182,7 @@ object DurableCollectionStore {
         connectionId: String? = null,
         // null = 지정 안 함(지금 모드를 따른다). 호출자가 작업 시작 때 고정한 값은 명시하며, 명시한 false는 공개 출처로 고정된 값이다.
         isPrivate: Boolean? = null,
+        inFinishedLibrary: Boolean = false,
     ): CollectionItem? {
         val dir = storeDir ?: return null
         if (!exportedFile.exists() || exportedFile.length() <= 0L) return null
@@ -211,6 +214,7 @@ object DurableCollectionStore {
             connectionId = connectionId,
             sourceDraftId = sourceDraftId,
             fileSizeBytes = destVideo.length(),
+            inFinishedLibrary = inFinishedLibrary,
             isPrivate = privateOrigin,
         )
         if (!insertAndPersist(item)) {
@@ -233,6 +237,7 @@ object DurableCollectionStore {
         sizeBytes: Long,
         posterFile: File? = null,
         isPrivate: Boolean? = null,
+        inFinishedLibrary: Boolean = false,
     ): CollectionItem? {
         val dir = storeDir ?: return null
         require(durationSeconds.isFinite() && durationSeconds > 0.0) { "영상 길이를 확인하지 못해 참조로 추가하지 않았습니다. 다시 시도하거나 앱 안에 사본으로 보관해 주세요." }
@@ -250,6 +255,7 @@ object DurableCollectionStore {
             sourceUri = uri,
             fileSizeBytes = sizeBytes.coerceAtLeast(0L),
             referenceGranted = true,
+            inFinishedLibrary = inFinishedLibrary,
             isPrivate = isPrivate ?: PrivacyMode.isActive,
         )
         if (!insertAndPersist(item)) {
@@ -397,11 +403,11 @@ object DurableCollectionStore {
     }
 
     @Synchronized
-    fun rename(id: String, newTitle: String) {
-        val index = items.indexOfFirst { it.id == id }
+    fun rename(id: String, newTitle: String, memo: String? = null) {
+        val index = items.indexOfFirst { it.id == id && PrivacyMode.isVisible(it.isPrivate) }
         if (index >= 0) {
             val item = items[index]
-            items[index] = item.copy(title = newTitle.ifBlank { item.title })
+            items[index] = item.copy(title = newTitle.ifBlank { item.title }, memo = memo ?: item.memo)
             if (!persistToDisk()) items[index] = item
         }
     }
@@ -514,6 +520,7 @@ object DurableCollectionStore {
                     put("durationSeconds", item.durationSeconds)
                     put("timestamp", item.timestamp)
                     put("isPinned", item.isPinned)
+                if (item.memo.isNotEmpty()) put("memo",item.memo)
                     put("posterFilePath", item.posterFilePath ?: "")
                     put("isReference", item.isReference)
                     put("sourceUri", item.sourceUri ?: "")
@@ -523,6 +530,7 @@ object DurableCollectionStore {
                     item.compressedPreset?.let { put("compressedPreset", it) }
                     put("compressedFromReference", item.compressedFromReference)
                     put("promotedFromEphemeral", item.promotedFromEphemeral)
+                    if (item.inFinishedLibrary) put("inFinishedLibrary", true)
                     if (item.isPrivate) put("isPrivate", true)
                 }
                 array.put(obj)
@@ -627,6 +635,7 @@ object DurableCollectionStore {
                         durationSeconds = durationSeconds,
                         timestamp = timestamp,
                         isPinned = isPinned,
+                        memo = obj.optString("memo"),
                         posterFilePath = posterFilePath,
                         isReference = isReference,
                         sourceUri = sourceUri,
@@ -636,6 +645,7 @@ object DurableCollectionStore {
                         compressedPreset = obj.optString("compressedPreset").takeIf { it.isNotBlank() },
                         compressedFromReference = obj.optBoolean("compressedFromReference", false),
                         promotedFromEphemeral = obj.optBoolean("promotedFromEphemeral", false),
+                        inFinishedLibrary = obj.optBoolean("inFinishedLibrary",false),
                         isPrivate = obj.optBoolean("isPrivate", false),
                     )
                 )

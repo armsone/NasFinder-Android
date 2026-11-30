@@ -589,6 +589,7 @@ internal object TrailerAdvancedComposer {
         recoveredSceneCount: Int = 0,
         excludedSceneCount: Int = 0,
         leasedCacheFiles: List<File> = emptyList(),
+        finalVideoEffects: List<androidx.media3.common.Effect> = emptyList(),
     ): BuiltTimelineComposition {
         require(preparedClips.isNotEmpty()) { "내보낼 수 있는 유효한 클립이 없습니다." }
 
@@ -763,6 +764,7 @@ internal object TrailerAdvancedComposer {
         )
 
         val composition = androidx.media3.transformer.Composition.Builder(allSequences)
+            .apply { if (finalVideoEffects.isNotEmpty()) setEffects(androidx.media3.transformer.Effects(emptyList(), finalVideoEffects)) }
             .apply { if (hasSecondTrack) setVideoCompositorSettings(compositorSettings) }
             .setHdrMode(androidx.media3.transformer.Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
             .build()

@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 
+private const val MAX_APK_BYTES = 512L * 1_024L * 1_024L
+
 data class GitHubAppRelease(
     val versionCode: Int,
     val tagName: String,
@@ -270,7 +272,6 @@ class GitHubAppUpdateService(context: Context, private val currentVersionCode: I
         const val UPDATE_TEMP_DIRECTORY = "update-temp"
         const val NETWORK_TIMEOUT_MILLIS = 15_000
         const val MAX_RELEASE_JSON_CHARS = 1_000_000
-        const val MAX_APK_BYTES = 250L * 1_024L * 1_024L
         const val MAX_REDIRECTS = 5
         const val APK_MIME = "application/vnd.android.package-archive"
         val REDIRECT_STATUS_CODES = setOf(
@@ -319,7 +320,7 @@ internal object GitHubUpdatePolicy {
 
     fun isApprovedApkAsset(assetName: String, urlText: String, productVersion: String, sizeBytes: Long): Boolean {
         if (assetName != "NasFinder-Android-$productVersion.apk") return false
-        if (sizeBytes <= 0 || sizeBytes > 250L * 1_024L * 1_024L) return false
+        if (sizeBytes <= 0 || sizeBytes > MAX_APK_BYTES) return false
         val url = runCatching { URL(urlText) }.getOrNull() ?: return false
         return isStandardHttps(url) && url.host.equals("github.com", ignoreCase = true) &&
             url.path == "/armsone/NasFinder-Android/releases/download/android-v$productVersion/$assetName" &&

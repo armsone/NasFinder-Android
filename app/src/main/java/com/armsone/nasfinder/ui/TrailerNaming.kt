@@ -10,5 +10,6 @@ internal fun trailerTimestampName(
     music: Boolean,
     epochMillis: Long = System.currentTimeMillis(),
     zone: ZoneId = ZoneId.systemDefault(),
+    trailerPreview: Boolean = true,
 ): String = DateTimeFormatter.ofPattern("yyMMdd-HHmmss", Locale.ROOT).withZone(zone)
-    .format(Instant.ofEpochMilli(epochMillis)) + if (music) "-뮤비" else "-예고편"
+    .format(Instant.ofEpochMilli(epochMillis)) + when { music -> "-뮤비"; trailerPreview -> "-예고편"; else -> "-영화" }

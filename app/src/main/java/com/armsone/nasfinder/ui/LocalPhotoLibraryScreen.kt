@@ -142,6 +142,7 @@ internal fun LocalPhotoLibraryScreen(
     onCopyToPhoneHard: ((List<Uri>, destinationSubdirectory: String?, onProgress: (Int, Int) -> Unit, onComplete: (Int, Int) -> Unit) -> Unit)? = null,
     initialIntent: LocalMediaEditIntent = LocalMediaEditIntent.NONE,
     googlePhotosSource: Boolean = false,
+    localRoute: Screen.LocalPhotoLibrary? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -149,7 +150,8 @@ internal fun LocalPhotoLibraryScreen(
     var libraryRevision by remember { mutableStateOf(0) }
     var sourceRevision by rememberSaveable { mutableStateOf(0) }
     var recentLimit by rememberSaveable { mutableStateOf(180) }
-    var libraryQuery by rememberSaveable { mutableStateOf(LocalLibraryQuery()) }
+    val collectingFinished = initialIntent == LocalMediaEditIntent.FINISHED_MOVIES
+    var libraryQuery by rememberSaveable(initialIntent) { mutableStateOf(if (collectingFinished) LocalLibraryQuery(photos=false,motionPhotos=false) else LocalLibraryQuery()) }
     var previewUris by remember { mutableStateOf<List<String>>(emptyList()) }
     var previewIndex by remember { mutableStateOf(0) }
     val libraryScope = rememberCoroutineScope()
@@ -280,7 +282,7 @@ internal fun LocalPhotoLibraryScreen(
     )
     val chosenPhoneHard = rememberSaveable(saver = chosenListSaver) { mutableStateListOf<String>() }
     val chosenFavorites = rememberSaveable(saver = chosenListSaver) { mutableStateListOf<String>() }
-    val returnScreen = Screen.LocalPhotoLibrary(initialIntent, googlePhotosSource)
+    val returnScreen = localRoute ?: Screen.LocalPhotoLibrary(initialIntent, googlePhotosSource)
     LaunchedEffect(appState.mediaPickDelivery) {
         val delivery = appState.mediaPickDelivery ?: return@LaunchedEffect
         appendPickedUris(delivery.uris)
@@ -363,8 +365,9 @@ internal fun LocalPhotoLibraryScreen(
             Column(Modifier.fillMaxWidth()) {
                 PorcelainTopBar(
                     title = when (initialIntent) {
-                        LocalMediaEditIntent.TRAILER -> "영상 만들기"
+                        LocalMediaEditIntent.TRAILER -> localRoute?.moviePreset?.let { "${it.title} 영화에 넣을 사진·영상" } ?: "영화에 넣을 사진·영상"
                         LocalMediaEditIntent.MUSIC -> "뮤직비디오"
+                        LocalMediaEditIntent.FINISHED_MOVIES -> "완성 영화 고르기"
                         LocalMediaEditIntent.NONE -> if (googlePhotosSource) "Google 포토" else "내 미디어"
                     },
                     onBack = handleBack,
@@ -458,7 +461,7 @@ internal fun LocalPhotoLibraryScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    "선택됨 ${selected.size}개",
+                                    "담은 재료 ${selected.size}개",
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -513,7 +516,7 @@ internal fun LocalPhotoLibraryScreen(
                                         }
                                     }
                                 }
-                                LocalMediaActionButton("영상 만들기", actionsEnabled, Modifier, isSecondary = false) {
+                                LocalMediaActionButton(if(collectingFinished) "보관함에 담기" else "영화 초안 보기", actionsEnabled, Modifier, isSecondary = false) {
                                     // Unified entry starts as a trailer; the editor switches modes inline.
                                     // An explicit music route keeps its original music-video start.
                                     if (initialIntent == LocalMediaEditIntent.MUSIC && onMusicOverlay != null) onMusicOverlay(selectedUris())
@@ -677,7 +680,7 @@ internal fun LocalPhotoLibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            "선택한 미디어 (${selected.size}개)",
+                            "담은 재료 ${selected.size}개",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -699,7 +702,7 @@ internal fun LocalPhotoLibraryScreen(
                         val actionsEnabled = !loading && !copying && selected.isNotEmpty()
                         fun selectedUris() = selected.map(Uri::parse)
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            LocalMediaActionButton("영상 만들기", actionsEnabled, Modifier.fillMaxWidth(), isSecondary = false) {
+                            LocalMediaActionButton(if(collectingFinished) "보관함에 담기" else "영화 초안 보기", actionsEnabled, Modifier.fillMaxWidth(), isSecondary = false) {
                                 if (initialIntent == LocalMediaEditIntent.MUSIC && onMusicOverlay != null) onMusicOverlay(selectedUris())
                                 else onCreateTrailer(selectedUris())
                             }
@@ -1496,7 +1499,7 @@ private fun MediaSourcePageContent(
                             chosenFavorites.clear()
                         }
                     },
-                ) { Text("선택한 항목 담기 ($selectedCount)") }
+                ) { Text(if (selectedCount > 0) "이 목록에서 ${selectedCount}개 담기" else "이 목록에서 담기") }
             }
         }
     }

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -145,9 +146,6 @@ private enum class InspectorTab(val title: String) { SCENE("클립"), CAPTION("�
  */
 private enum class EditorPhase { EDIT, EXPORT }
 
-/** Portrait tablet / TriFold: the one switch under the fixed preview (클립 board or 설정 tabs). UI-only, survives rotation. */
-private enum class PhoneRole(val title: String) { CLIPS("클립"), PREVIEW("미리보기"), SETTINGS("설정") }
-
 /** Folded phone (Fold6): one clear tool choice under the timeline, no duplicate tab stacks. UI-only. */
 private enum class PhoneTool(val title: String) {
     TRIM("편집"),
@@ -157,8 +155,6 @@ private enum class PhoneTool(val title: String) {
     SCREEN("화면"),
     EFFECT("효과"),
 }
-
-private enum class PortraitPane(val title: String) { CLIPS("클립"), SETTINGS("설정") }
 
 /** Tablet / board display mode: 자세히 (detail), 썸네일 (thumbnail), 포스터 (poster). UI-only, survives rotation. */
 internal enum class BoardDisplayMode(val title: String) {
@@ -209,29 +205,35 @@ internal fun AdaptiveEditorWorkspace(
     val effectiveSelectedKeys = if (selectedSceneKeys.isNotEmpty()) selectedSceneKeys else setOfNotNull(selectedSceneKey)
     val multiActive = multiSelectMode || effectiveSelectedKeys.size > 1
     val gridScrollState = rememberLazyGridState()
-    // UI-only return point of 설정으로 ↓ → 클립으로 ↑ (0 until the first jump); never part of the project, revision or undo.
-    var settingsReturnIndex by rememberSaveable(directoryKey) { mutableIntStateOf(0) }
-    var settingsReturnOffset by rememberSaveable(directoryKey) { mutableIntStateOf(0) }
     var moveTargetDialogKeys by remember { mutableStateOf<Set<Long>?>(null) }
     // Unapplied 자막 form of one scene (preview only until 적용); survives rotation, never moves to another scene.
     var captionDraft by rememberSaveable(directoryKey, stateSaver = CaptionDraftSaver) { mutableStateOf<CaptionDraft?>(null) }
     val coroutineScope = rememberCoroutineScope()
     var finderOpen by rememberSaveable(directoryKey) { mutableStateOf(false) }
     var inspectorTab by rememberSaveable(directoryKey) { mutableStateOf(InspectorTab.SCENE) }
-    var portraitPane by rememberSaveable(directoryKey) { mutableStateOf(PortraitPane.CLIPS) }
-    // Phone only: 클립 (board) / 미리보기 (picture + selected clip tools) share inspectorTab == SCENE; 설정 is any other tab.
-    var phonePreviewOnly by rememberSaveable(directoryKey) { mutableStateOf(false) }
+    var showingDraft by rememberSaveable(directoryKey) { mutableStateOf(true) }
+    val privacyEpoch by com.armsone.nasfinder.data.PrivacyMode.epoch.collectAsStateWithLifecycle()
+    var markOwner by rememberSaveable(directoryKey, privacyEpoch) { mutableStateOf<MovieEditOwner?>(null) }
+    markOwner?.takeIf(model::ownsMovieEdit)?.let { owner ->
+        key(owner) {
+            PersonalMarkDialog(project.personalMark, project.logoMark, session.sources,
+                isCurrent = { model.ownsMovieEdit(owner) }, onDismiss = { markOwner = null }) { mark, logo ->
+                model.editorSetMovieMarks(owner, mark, logo)
+                markOwner = null
+            }
+        }
+    }
+    var quickSaveRequested by rememberSaveable(directoryKey) { mutableStateOf(false) }
     var phoneTool by rememberSaveable(directoryKey) { mutableStateOf(PhoneTool.TRIM) }
-    val portraitSettingsScroll = rememberScrollState()
-    var landscapePlacement by rememberSaveable(directoryKey) { mutableStateOf(LandscapePlacement.CLIPS_LEFT) }
+    var landscapePlacement by rememberSaveable(directoryKey) { mutableStateOf(LandscapePlacement.PREVIEW_LEFT) }
     var boardDisplayMode by rememberSaveable(directoryKey) { mutableStateOf(BoardDisplayMode.DETAIL) }
     // UI-only left/right column width ratio of the landscape workspace (as on Mac); kept across rotation and placement changes.
     var landscapeSplitRatio by rememberSaveable { mutableFloatStateOf(0.5f) }
     val landscapeLeftScroll = rememberScrollState()
-    val landscapeCenterScroll = rememberScrollState()
     val landscapeRightScroll = rememberScrollState()
     // Entering a project always starts at 편집; a render finishing never moves the user to another view.
     var phase by rememberSaveable(directoryKey) { mutableStateOf(EditorPhase.EDIT) }
+    var showDuration by rememberSaveable(directoryKey) { mutableStateOf(false) }
     var showMusicPicker by rememberSaveable(directoryKey) { mutableStateOf(false) }
     // UI-only preview size (1 = default); never part of the project, revision or undo.
     var previewScale by rememberSaveable { mutableFloatStateOf(1f) }
@@ -706,7 +708,7 @@ internal fun AdaptiveEditorWorkspace(
         host = clipPlayback.previewHost,
         session = session,
         clipPlayback = clipPlayback,
-        playbackAllowed = !fullscreenPlayback && !editingFullscreen,
+        playbackAllowed = !fullscreenPlayback && !editingFullscreen && !showDuration,
         selectedKey = { selectedSceneKey },
         onSelect = ::selectOnly,
         heldKeyFor = { slot -> heldSceneKey(timelineSegs, slot) },
@@ -766,24 +768,22 @@ internal fun AdaptiveEditorWorkspace(
             },
     ) {
         val workspaceWidth = maxWidth
-        val workspaceIsWiderThanTall = maxWidth > maxHeight
-        val tier = editorTier(maxWidth)
-        // Two panes only when both stay readable (board ≥ ~500dp, preview+inspector ≥ ~250dp, height ≥ 480dp);
-        // a phone in landscape or any short/narrow window uses the one-screen phone layout instead.
-        val isLandscape = maxWidth > maxHeight && maxWidth >= 840.dp && maxHeight >= 480.dp
-        // Classified from the full window (not the content box): a TriFold unfolded in portrait with the app sidebar open
-        // leaves ~560dp of content but the window itself is a large portrait screen. Pane sizes still follow the content width.
-        val windowConfiguration = LocalConfiguration.current
-        val largePortrait = windowConfiguration.screenHeightDp > windowConfiguration.screenWidthDp &&
-            windowConfiguration.screenWidthDp >= 600 && maxWidth >= 480.dp && maxHeight >= 560.dp
-        val isPhone = !isLandscape && !largePortrait && (tier == EditorTier.FOCUSED || maxHeight < 560.dp)
-        val panelFinderInline = finderOpen && !isPhone && (tier == EditorTier.WIDE || tier == EditorTier.MEDIUM)
+        val safeInsets = WindowInsets.safeDrawing.asPaddingValues()
+        val layoutDirection = androidx.compose.ui.platform.LocalLayoutDirection.current
+        val safeWidth = maxWidth - safeInsets.calculateLeftPadding(layoutDirection) - safeInsets.calculateRightPadding(layoutDirection)
+        val tier = editorTier(safeWidth)
+        val showNavigation = safeWidth >= 1100.dp
+        val sidebarWidth = if (showNavigation) porcelainNavigationWidth(appState, workspaceWidth) else 0.dp
+        val panelFinderInline = finderOpen && safeWidth - sidebarWidth >= 1120.dp
+        val finderWidth = if (panelFinderInline) 320.dp else 0.dp
+        val isPhone = safeWidth - sidebarWidth - finderWidth < 720.dp
         // While typing, stages keep only their (smaller) picture so the inspector field and 적용/취소 stay reachable.
         val imeVisible = WindowInsets.isImeVisible
 
         // Sends a 자막 form that could not be committed back to its own 적용/취소 (no silent apply or discard).
         fun showPendingCaption() {
             phase = EditorPhase.EDIT
+            showingDraft = false
             inspectorTab = InspectorTab.CAPTION
             if (isPhone) phoneTool = PhoneTool.CAPTION
             val ownerKey = captionDraft?.sceneKey?.takeIf { project.scene(it) != null }
@@ -812,6 +812,7 @@ internal fun AdaptiveEditorWorkspace(
         fun startVideo() {
             if (rendering || !commitPendingCaption()) return
             finderOpen = false
+            quickSaveRequested = false
             model.exportEditorProject(onStarted = { phase = EditorPhase.EXPORT })
         }
 
@@ -846,8 +847,11 @@ internal fun AdaptiveEditorWorkspace(
                     }
                 },
                 onSelectKey = { key ->
-                    selectedSceneKey = key
-                    selectedSceneKeys = setOf(key)
+                    selectOnly(key)
+                    if (!isPhone) {
+                        showingDraft = false
+                        inspectorTab = InspectorTab.SCENE
+                    }
                 },
                 onToggleSelectKey = { key ->
                     selectedSceneKeys = if (key in selectedSceneKeys) selectedSceneKeys - key else selectedSceneKeys + key
@@ -875,9 +879,6 @@ internal fun AdaptiveEditorWorkspace(
                     if (keys.size == 1) model.editorRemoveScene(keys.first())
                     else model.editorRemoveScenes(keys)
                 },
-                onMarkImportant = { keys, important ->
-                    model.editorSetPhotosImportant(keys, important)
-                },
                 onAddMaterial = { finderOpen = true },
                 gridState = gridScrollState,
                 onRequestMoveDialog = { keys -> moveTargetDialogKeys = keys },
@@ -886,7 +887,7 @@ internal fun AdaptiveEditorWorkspace(
                 fixedColumns = fixedColumns,
                 maxColumns = maxColumns,
                 onColumnsChange = onColumnsChange,
-                showClips = forceClips || inspectorTab == InspectorTab.SCENE || inspectorTab == InspectorTab.PLAN,
+                showClips = forceClips,
                 // Every clip board keeps its own selection/move/clone/remove/columns toolbar (as on Mac); on the phone it
                 // follows the preview page inside the same lazy scroll.
                 showToolbar = forceClips,
@@ -895,6 +896,7 @@ internal fun AdaptiveEditorWorkspace(
                     { key: Long ->
                         selectedSceneKey = key
                         selectedSceneKeys = setOf(key)
+                        showingDraft = false
                         inspectorTab = InspectorTab.CAPTION
                         phoneTool = PhoneTool.CAPTION
                     }
@@ -915,49 +917,23 @@ internal fun AdaptiveEditorWorkspace(
         fun widthSafeColumns(boardWidth: Dp, cap: Int): Int = (((boardWidth - 8.dp) / 56.dp).toInt()).coerceIn(2, cap)
 
         @Composable
-        fun Stage(paneHeight: Dp, baseShare: Float, baseMax: Dp, maxShare: Float, horizontalPadding: Dp, portraitSwitch: Boolean = false, tabsBelowPicture: Boolean = true, reservedBelow: Dp = 0.dp, fitPane: Boolean = false) {
-            // paneHeight is the editing area left above the keyboard (IME insets are in the Row's padding).
+        fun Stage(paneHeight: Dp) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val paneWidth = (maxWidth - horizontalPadding * 2).coerceAtLeast(1.dp)
-                val safePaneHeight = paneHeight.coerceAtLeast(72.dp)
-                // Tablet/landscape/portrait panes are bounded: the controls under the picture (6dp gaps, 4dp stage padding, tab row,
-                // transport + film timeline = 110dp, 24dp handle) are reserved first, so the picture takes only what is left and
-                // the stage never overflows its pane. The phone page scrolls and keeps its unbounded sizing.
-                // Low phone landscape (fitPane) is bounded too: its fixed left area must hold picture + timeline + selected line in the real pane height.
-                // Low phone landscape uses one budget: 8dp stage padding + 6dp gap + the compact timeline (3+32+3+24+3 = 65dp),
-                // no resize handle and no tab row under the picture; the picture takes exactly what is left of the real pane height.
-                val controlsHeight = if (isPhone && !fitPane) 0.dp else if (fitPane) {
-                    8.dp + (if (imeVisible) 0.dp else 6.dp + 65.dp)
-                } else {
-                    8.dp + (if (tabsBelowPicture) 58.dp else 0.dp) +
-                        (if (imeVisible) 0.dp else 6.dp + 110.dp + 6.dp + 24.dp)
-                }
-                val pictureRoom = if (isPhone && !fitPane) safePaneHeight
-                else if (fitPane) (paneHeight - controlsHeight - reservedBelow).coerceAtLeast(0.dp)
-                else (paneHeight - controlsHeight - reservedBelow).coerceAtLeast(48.dp)
-                val cap = if (fitPane) pictureRoom else minOf((safePaneHeight * baseShare).coerceIn(72.dp, baseMax), pictureRoom)
-                val fitBaseHeight = if (fitPane) stageVisualHeight(session, paneWidth, cap) else 0.dp
-                val tabsContent: @Composable (Modifier, List<CustomAccessibilityAction>) -> Unit = { dragModifier, resizeActions ->
-                    if (portraitSwitch) {
-                        PortraitPaneSwitch(portraitPane, onPane = { portraitPane = it }, resizeActions = resizeActions, modifier = dragModifier)
-                    } else {
-                        // Phone: the tab row ignores the resize drag so vertical swipes on it reach the page's lazy scroll;
-                        // the dedicated handle under the picture still resizes.
-                        InspectorTabs(inspectorTab, onTab = { inspectorTab = it }, resizeActions = resizeActions, modifier = if (isPhone) Modifier else dragModifier, connected = isPhone)
-                    }
-                }
-                // Without tabs under the picture the resize handle stays (empty row, same drag state).
-                val noTabsContent: @Composable (Modifier, List<CustomAccessibilityAction>) -> Unit = { _, _ -> }
-                val tabsRow = if (tabsBelowPicture) tabsContent else noTabsContent
+                val paneWidth = maxWidth
+                val room = paneHeight.coerceAtLeast(72.dp)
+                val cap = if (isPhone) (room * 0.40f).coerceIn(110.dp, 320.dp) else (room * 0.52f).coerceIn(140.dp, 420.dp)
+                val maxCap = maxOf(cap, room * 0.72f)
                 EditorStage(
                     session = session,
                     scene = selectedScene,
                     source = selectedSource,
                     caption = previewCaption,
                     // The persisted previewScale is clamped here: a scale saved in a roomier layout never exceeds pictureRoom.
-                    visualHeight = if (fitPane) fitBaseHeight else scaledStageHeight(session, paneWidth, cap, minOf(safePaneHeight * maxShare, pictureRoom), previewScale, imeVisible),
-                    baseVisualHeight = if (fitPane) fitBaseHeight else stageVisualHeight(session, paneWidth, cap),
-                    maxVisualHeight = if (fitPane) fitBaseHeight else scaledStageHeight(session, paneWidth, cap, minOf(safePaneHeight * maxShare, pictureRoom), 2f, imeVisible),
+                    visualHeight = if (showingDraft) stageVisualHeight(session, paneWidth, cap) else
+                        scaledStageHeight(session, paneWidth, cap, maxCap, previewScale, imeVisible),
+                    draftOverview = showingDraft,
+                    baseVisualHeight = stageVisualHeight(session, paneWidth, cap),
+                    maxVisualHeight = scaledStageHeight(session, paneWidth, cap, maxCap, 2f, imeVisible),
                     previewScale = previewScale,
                     onPreviewScaleChange = { previewScale = it },
                     showControls = !imeVisible,
@@ -968,19 +944,21 @@ internal fun AdaptiveEditorWorkspace(
                     introCard = project.introCard,
                     outroCard = project.outroCard,
                     onTogglePlay = ::toggleProjectPlay,
-                    timeline = { sizeRatio ->
+                    timeline = if (showingDraft) null else { sizeRatio ->
                         ProjectTimeline(
-                            sizeRatio = if (fitPane) 0.5f else sizeRatio,
+                            sizeRatio = sizeRatio,
                             compactPhone = isPhone,
-                            showClock = fitPane || isPhone,
+                            showClock = true,
                             session = session,
                             segments = timelineSegs,
                             selectedKey = selectedSceneKey,
                             clipPlayback = clipPlayback,
                             onSelectScene = { key ->
                                 selectOnly(key)
-                                if (isPhone && phoneTool == PhoneTool.BOARD) {
+                                if (showingDraft || phoneTool == PhoneTool.BOARD) {
+                                    showingDraft = false
                                     phoneTool = PhoneTool.TRIM
+                                    inspectorTab = InspectorTab.SCENE
                                 }
                             },
                             onTogglePlay = ::toggleProjectPlay,
@@ -992,10 +970,9 @@ internal fun AdaptiveEditorWorkspace(
                             canRedo = session.canRedo && !session.busy,
                         )
                     },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = horizontalPadding, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
                     // 설정 좌측 places the tabs above the settings instead, so the preview alone stays on the right.
-                    belowPicture = tabsRow,
-                    showResizeHandle = !fitPane,
+                    belowPicture = if (showingDraft) null else { _, _ -> },
                     preparationState = previewPrepState,
                 )
             }
@@ -1017,6 +994,7 @@ internal fun AdaptiveEditorWorkspace(
                     selectedSceneKeys = setOf(key)
                 },
                 onOpenMusicPicker = { showMusicPicker = true },
+                onOpenDuration = { clipPlayback.playing = false; showDuration = true },
                 rankedBackgroundChoices = rankedBackgroundChoices,
                 isRankingBackgroundChoices = isRankingBackgroundChoices,
                 clipPlayback = clipPlayback,
@@ -1042,7 +1020,9 @@ internal fun AdaptiveEditorWorkspace(
                 } else if (outputCurrent && output != null) {
                     // Left on exit (the player is released); fullscreen pauses it in the same frame, nothing autoplays.
                     Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        OutputPlayer(output, !fullscreenPlayback, Modifier.fillMaxSize())
+                        if (appState.imagePreview == null) {
+                            OutputPlayer(output, !fullscreenPlayback, Modifier.fillMaxSize())
+                        }
                         IconButton(
                             onClick = { onFullscreenChange(true) },
                             modifier = Modifier.align(Alignment.TopEnd).padding(4.dp).size(IconHitTarget).clip(EditorButtonShape).background(Color.Black.copy(alpha = .45f)),
@@ -1050,13 +1030,14 @@ internal fun AdaptiveEditorWorkspace(
                     }
                     PhaseActionRow {
                         if (savedCurrent) {
-                            Row(Modifier.weight(1f).heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Icon(Icons.Default.CheckCircle, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary)
-                                Text("폰하드에 저장됨", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            TextButton(onClick = { model.openSavedMovie(session.movieEditOwner()) }, modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                                Icon(Icons.Default.FolderOpen, null, Modifier.size(20.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("저장한 파일 열기")
                             }
                         }
                         PhasePrimaryButton(
-                            if (session.busy && session.status == PHONEHARD_SAVING_STATUS) "폰하드에 저장 중…" else "저장·공유",
+                            if (session.busy && session.status == PHONEHARD_SAVING_STATUS) "폰하드에 저장 중…" else "저장 위치·공유",
                             enabled = saveReady,
                             modifier = if (savedCurrent) Modifier.widthIn(min = 140.dp) else Modifier.weight(1f),
                             onClick = { exportSheet = true },
@@ -1124,9 +1105,9 @@ internal fun AdaptiveEditorWorkspace(
                             }
                             // 내보내기 opens the unchanged current video; a pending 자막 form makes it outdated, so 내보내기
                             // then commits the form, saves the draft and renders anew.
-                            outputCurrent && !captionPending -> PhasePrimaryButton("내보내기", enabled = true, modifier = buttonModifier, onClick = ::openResult)
+                            outputCurrent && !captionPending -> PhasePrimaryButton("완성 영상 보기", enabled = true, modifier = buttonModifier, onClick = ::openResult)
                             else -> PhasePrimaryButton(
-                                "내보내기",
+                                "저장·공유 준비",
                                 enabled = !session.busy && project.scenes.isNotEmpty(),
                                 modifier = buttonModifier,
                                 onClick = ::startVideo,
@@ -1145,7 +1126,7 @@ internal fun AdaptiveEditorWorkspace(
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .consumeWindowInsets(WindowInsets.safeDrawing),
         ) {
-            if (tier != EditorTier.FOCUSED && !isPhone) {
+            if (showNavigation) {
                 PorcelainNavigationSidebar(appState, model, workspaceWidth, editingVideo = true)
                 VerticalHairline()
             }
@@ -1160,184 +1141,147 @@ internal fun AdaptiveEditorWorkspace(
                     selectedSceneKey = selectedSceneKey,
                     onUsedAgain = { key -> selectedSceneKey = key },
                     onClose = { finderOpen = false },
-                    modifier = Modifier.width(if (tier == EditorTier.WIDE) 340.dp else 300.dp).fillMaxHeight(),
+                    modifier = Modifier.width(finderWidth).fillMaxHeight(),
                 )
                 VerticalHairline()
             }
             // One header across every width (edit-only controls hidden on the made video); below it only the current screen.
             Column(Modifier.weight(1f).fillMaxHeight()) {
-                val export = session.export
-                val exportLabel = when {
-                    rendering && export?.status == EDITOR_EXPORT_SAVING_STATUS -> "저장 중…"
-                    rendering -> {
-                        val percent = export?.progress?.let { " ${(it * 100).roundToInt().coerceIn(0, 100)}%" } ?: ""
-                        "만드는 중$percent"
-                    }
-                    outputCurrent && !captionPending -> "내보내기"
-                    else -> "내보내기"
+                fun saveCurrentDraftMovie() {
+                    if (!commitPendingCaption()) return
+                    quickSaveRequested = true
+                    if (outputCurrent && !captionPending) {
+                        phase = EditorPhase.EXPORT
+                        model.saveTrailer()
+                    } else model.exportEditorProject(saveToPhoneHard = true, onStarted = { phase = EditorPhase.EXPORT })
                 }
-                val exportAction = when {
-                    rendering -> ::openResult
-                    outputCurrent && !captionPending -> ::openResult
-                    else -> ::startVideo
+                @Composable
+                fun Header() {
+                    EditorHeader(
+                        session = session,
+                        editing = phase == EditorPhase.EDIT,
+                        draftOverview = showingDraft && phase == EditorPhase.EDIT,
+                        onSaveMovie = ::saveCurrentDraftMovie,
+                        onClose = { if (phase == EditorPhase.EDIT) onRequestClose() else { phase = EditorPhase.EDIT } },
+                        onRename = { renameOpen = true },
+                        onUndo = model::editorUndo,
+                        onRedo = model::editorRedo,
+                        // Both orientations: the header itself shows the three roles once its width (= the pane area's) fits two panes.
+                        landscapePlacement = if (!isPhone) landscapePlacement else null,
+                        onLandscapePlacementChange = { landscapePlacement = it },
+                        isPhone = isPhone,
+                    )
+                    SessionStatusLine(session)
                 }
-                val exportEnabled = when {
-                    rendering -> true
-                    outputCurrent && !captionPending -> true
-                    else -> !session.busy && project.scenes.isNotEmpty()
-                }
-                EditorHeader(
-                    session = session,
-                    editing = phase == EditorPhase.EDIT,
-                    onClose = { if (phase == EditorPhase.EDIT) onRequestClose() else { phase = EditorPhase.EDIT } },
-                    onRename = { renameOpen = true },
-                    onUndo = model::editorUndo,
-                    onRedo = model::editorRedo,
-                    // Both orientations: the header itself shows the three roles once its width (= the pane area's) fits two panes.
-                    landscapePlacement = if (!isPhone) landscapePlacement else null,
-                    onLandscapePlacementChange = { landscapePlacement = it },
-                    isPhone = isPhone,
-                    onExport = exportAction,
-                    exportButtonLabel = exportLabel,
-                    exportEnabled = exportEnabled,
-                )
-                SessionStatusLine(session)
+                if (!isPhone || phase == EditorPhase.EXPORT) Header()
                 when (phase) {
                     EditorPhase.EXPORT -> ResultPhase(Modifier.weight(1f).fillMaxWidth())
                     EditorPhase.EDIT -> editStateHolder.SaveableStateProvider(directoryKey) {
-                        // Phone: one page scroll (the board's lazy grid; its 8dp edge padding is part of the page) —
-                        // preview with the four tabs right under it, then the selected tab's body, then on 클립 only the
-                        // board toolbar and clips (2..6 per row). Expanded portrait and landscape (≥ 640dp): two bounded
-                        // columns that scroll independently — left the preview/tabs and the selected clip's group, right
-                        // the related whole-video/look group, or on 클립 the board alone (its toolbar and clips in its own
-                        // lazy grid). A clip tap only selects it.
                         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                             val paneHeight = maxHeight
-                            // Two panes (the same three roles and chooser as Mac) whenever both stay ≥ 240dp: 240 + 12 divider + 240
-                            // = 492dp, in either orientation (a TriFold unfolded in portrait with the sidebar open included).
-                            val twoColumns = !isPhone && maxWidth >= 492.dp
-                            // Other narrow large portrait windows: fixed preview on top, 클립/설정 switch below, one column.
-                            val portraitSplit = !twoColumns && largePortrait && maxHeight > maxWidth
+                            val twoColumns = !isPhone
                             // Ratio bounds follow the actual shared width: each pane ≥ 240dp, never outside the 0.3..0.7 of wide screens.
                             val paneMinShare = 240.dp / (maxWidth - 12.dp).coerceAtLeast(1.dp)
                             val minSplitRatio = max(0.3f, paneMinShare).coerceAtMost(0.5f)
                             val maxSplitRatio = min(0.7f, 1f - paneMinShare).coerceAtLeast(0.5f)
                             // On a wide page the board fills the right column only.
                             val splitRatio = landscapeSplitRatio.coerceIn(minSplitRatio, maxSplitRatio)
-                            val boardShare = if (landscapePlacement == LandscapePlacement.CLIPS_LEFT) splitRatio else 1f - splitRatio
+                            val boardShare = if (landscapePlacement == LandscapePlacement.SETTINGS_LEFT) 1f - splitRatio else splitRatio
                             val boardWidth = if (twoColumns) (maxWidth - 12.dp) * boardShare else maxWidth
                             val maxColumns = widthSafeColumns(boardWidth, 6)
                             val columns = (if (isPhone) phoneColumns else tabletColumns).coerceIn(2, maxColumns)
                             // Phone: wider thumbnails at 2 columns, square once cells get narrow. Tablet: shorter/narrower aspect ~1.55.
                             val thumbAspect = if (!isPhone) 1.55f else when (columns) { 2 -> 2.2f; 3 -> 1.9f; 4 -> 1.5f; else -> 1f }
                             val compactCells = (boardWidth - 16.dp - 8.dp * (columns - 1)) / columns < 80.dp
-                            // The tab body is built once, whatever the arrangement; its groups are only placed, never composed twice.
-                            // The tablet/portrait settings panes have no 클립 tab: their first frame already builds 자막·구간
-                            // (the LaunchedEffect in those panes then stores it), so no clip toolbar flashes.
-                            val settingsPaneLayout = portraitSplit || twoColumns
-                            val bodyTab = if (settingsPaneLayout && (inspectorTab == InspectorTab.SCENE || inspectorTab == InspectorTab.PLAN)) InspectorTab.CAPTION else inspectorTab
-                            // 클립/설정 좌측 2분할만 목록과 상세가 나란히 보인다(미리보기 좌측은 설정이 목록 아래 footer).
-                            val body = inspectorColumns(bodyTab, listBeside = twoColumns && landscapePlacement != LandscapePlacement.PREVIEW_LEFT)
-                            // Low phone landscape: fixed picture/timeline/selected-clip area beside the tools (same condition as the Row below).
-                            val phoneLowLandscape = isPhone && maxWidth > maxHeight &&
-                                ((inspectorTab != InspectorTab.SCENE && inspectorTab != InspectorTab.PLAN) || phonePreviewOnly)
+                            val body = inspectorColumns(inspectorTab)
                             @Composable
-                            fun PreviewAndTabs(tabsBelowPicture: Boolean = true, stageHeight: Dp = paneHeight) {
-                                when {
-                                    isPhone -> Stage(paneHeight = paneHeight, baseShare = 0.38f, baseMax = 320.dp, maxShare = if (imeVisible) 0.18f else 0.50f, horizontalPadding = 4.dp, tabsBelowPicture = false, reservedBelow = if (phoneLowLandscape) 1.dp else 0.dp, fitPane = phoneLowLandscape)
-                                    // Two-pane portrait (TriFold) sizes the picture like landscape, not with the 140dp phone-ish cap.
-                                    isLandscape || twoColumns -> Stage(paneHeight = stageHeight, baseShare = 0.55f, baseMax = 420.dp, maxShare = if (imeVisible) 0.42f else 0.75f, horizontalPadding = 0.dp, tabsBelowPicture = tabsBelowPicture)
-                                    else -> Stage(paneHeight = paneHeight, baseShare = 0.165f, baseMax = 140.dp, maxShare = 0.30f, horizontalPadding = 4.dp, tabsBelowPicture = tabsBelowPicture)
-                                }
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f))
-                            }
-                            // Phone: the selected clip's list number and source name, kept right under the fixed picture + timeline.
-                            @Composable
-                            fun SelectedClipLine() {
-                                // List order number (not the internal key) and the same source name the clip list shows.
-                                val clipNumber = project.scenes.indexOfFirst { it.key == selectedScene?.key } + 1
-                                val clipSource = selectedSource
-                                if (clipNumber > 0 && clipSource != null) {
-                                    Text(
-                                        "${clipNumber}번 클립 · ${clipSource.name}",
-                                        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-                                        style = MaterialTheme.typography.labelMedium,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            if (portraitSplit) {
-                                Column(Modifier.fillMaxSize()) {
-                                    Stage(paneHeight = paneHeight, baseShare = 0.30f, baseMax = 360.dp, maxShare = if (imeVisible) 0.2f else 0.55f, horizontalPadding = 8.dp, portraitSwitch = true, reservedBelow = paneHeight * 0.52f)
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = .6f))
-                                    if (portraitPane == PortraitPane.CLIPS) {
-                                        Board(
-                                            fixedColumns = columns,
-                                            maxColumns = maxColumns,
-                                            onColumnsChange = { tabletColumns = it },
-                                            thumbnailAspect = thumbAspect,
-                                            compactCells = compactCells,
-                                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                                            page = null,
-                                            forceClips = true,
-                                        )
-                                    } else {
-                                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(portraitSettingsScroll).padding(horizontal = 8.dp, vertical = 6.dp)) {
-                                            // A legacy 클립/PLAN tab is moved to 자막·구간 here, as an effect (never during composition).
-                                            LaunchedEffect(inspectorTab) {
-                                                if (inspectorTab == InspectorTab.SCENE || inspectorTab == InspectorTab.PLAN) inspectorTab = InspectorTab.CAPTION
+                            fun DraftActions() {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    if (showingDraft) {
+                                        var more by rememberSaveable(session.directory.path) { mutableStateOf(false) }
+                                        OutlinedButton({ more = !more }) {
+                                            androidx.compose.material3.Icon(Icons.Default.Tune, null, Modifier.size(20.dp))
+                                            Spacer(Modifier.width(6.dp)); Text("편집 도구")
+                                        }
+                                        if (!more) return@Column
+                                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            OutlinedButton(model::editorUndo, enabled = session.canUndo && !session.busy) {
+                                                androidx.compose.material3.Icon(Icons.AutoMirrored.Filled.Undo, null, Modifier.size(18.dp))
+                                                Spacer(Modifier.width(4.dp)); Text("되돌리기")
                                             }
-                                            InspectorTabs(inspectorTab, onTab = { inspectorTab = it }, resizeActions = emptyList(), modifier = Modifier, settingsPane = true)
-                                            InspectorBody(Modifier.fillMaxWidth()) {
-                                                val single = body.single
-                                                if (single != null) {
-                                                    single()
-                                                } else {
-                                                    body.left()
-                                                    body.right?.let { right ->
-                                                        if (body.dividerBetween) HorizontalDivider()
-                                                        right()
-                                                    }
-                                                }
+                                            OutlinedButton(model::editorRedo, enabled = session.canRedo && !session.busy) {
+                                                androidx.compose.material3.Icon(Icons.AutoMirrored.Filled.Redo, null, Modifier.size(18.dp))
+                                                Spacer(Modifier.width(4.dp)); Text("다시 실행")
+                                            }
+                                            DraftMovieBatchMenu(session, model)
+                                            if (session.sources.count { it.isImage } > 1) DraftPhotoGroups(session, model)
+                                        }
+                                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            TextButton(onClick = { showingDraft = false; phoneTool = PhoneTool.TRIM; inspectorTab = InspectorTab.SCENE }) {
+                                                Text("장면 다듬기")
+                                            }
+                                            TextButton(onClick = { if (commitPendingCaption()) model.editorResetToAutoPlan() }, enabled = !session.busy && !rendering) {
+                                                Text("다시 자동 편집")
                                             }
                                         }
+                                        TextButton(onClick = { if (commitPendingCaption()) markOwner = session.movieEditOwner() }, enabled = !session.busy && !rendering) {
+                                            Icon(Icons.Default.TextFields, null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("문구·로고")
+                                        }
+                                        TextButton(onClick = { if (commitPendingCaption()) model.openAiShot(inCurrentProject = true) }, enabled = !session.busy && !rendering) {
+                                            Icon(Icons.Default.Videocam, null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("AiShot 스윙 추가")
+                                        }
+                                    } else {
+                                        TextButton(onClick = { showingDraft = true }) {
+                                            Icon(Icons.Default.Movie, null, Modifier.size(18.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("영화 초안")
+                                        }
+                                    }
+                                }
+                            }
+                            @Composable
+                            fun SettingsBody() {
+                                InspectorBody(Modifier.fillMaxWidth()) {
+                                    val single = body.single
+                                    if (single != null) single() else {
+                                        body.left()
+                                        body.right?.let { right ->
+                                            if (body.dividerBetween) HorizontalDivider()
+                                            right()
+                                        }
+                                    }
+                                }
+                            }
+                            @Composable
+                            fun DraftPanel() {
+                                DraftTimingControls(session, selectedSceneKey, { key -> clipPlayback.playing = false; selectOnly(key) }, model,
+                                    openDuration = { clipPlayback.playing = false; showDuration = true })
+                                DraftActions()
+                            }
+                            if (showingDraft) {
+                                if (twoColumns) {
+                                    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Column(Modifier.weight(1.05f).verticalScroll(landscapeLeftScroll)) { Stage(paneHeight) }
+                                        Column(Modifier.weight(1f).verticalScroll(landscapeRightScroll)) { DraftPanel() }
+                                    }
+                                } else {
+                                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                                        Header()
+                                        Stage(paneHeight)
+                                        DraftPanel()
                                     }
                                 }
                             } else if (twoColumns) {
                                 @Composable
-                                fun SettingsColumnContent() {
-                                    InspectorBody(Modifier.fillMaxWidth()) {
-                                        val single = body.single
-                                        if (single != null) {
-                                            single()
-                                        } else {
-                                            body.left()
-                                            body.right?.let { right ->
-                                                if (body.dividerBetween) HorizontalDivider()
-                                                right()
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // The three panes are always all present, whatever the settings tab; only their place changes.
-                                // Scroll states are per role (preview / inspector; the board keeps the shared grid state).
-                                @Composable
-                                fun PreviewPane(paneModifier: Modifier, stageHeight: Dp) {
-                                    Column(paneModifier.verticalScroll(landscapeLeftScroll).padding(horizontal = 8.dp, vertical = 6.dp)) {
-                                        // The pane's own 6dp vertical padding and the 1dp divider under the stage are not available to it.
-                                        PreviewAndTabs(tabsBelowPicture = false, stageHeight = stageHeight - 13.dp)
-                                    }
-                                }
-
-                                // Natural-height preview (no scroll of its own) for a column that scrolls as one page; the
-                                // picture is sized from the whole column, so shrinking it pulls the following content up.
-                                @Composable
                                 fun PreviewHeader() {
-                                    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
-                                        PreviewAndTabs(tabsBelowPicture = false, stageHeight = paneHeight - 13.dp)
-                                    }
+                                    Stage(paneHeight)
                                 }
 
                                 @Composable
@@ -1360,12 +1304,11 @@ internal fun AdaptiveEditorWorkspace(
                                 @Composable
                                 fun InspectorContent() {
                                     Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
-                                        // A legacy 클립/PLAN tab is moved to 자막·구간 here, as an effect (never during composition).
-                                        LaunchedEffect(inspectorTab) {
-                                            if (inspectorTab == InspectorTab.SCENE || inspectorTab == InspectorTab.PLAN) inspectorTab = InspectorTab.CAPTION
+                                        DraftActions()
+                                        if (!showingDraft) {
+                                            InspectorTabs(inspectorTab, onTab = { inspectorTab = it }, resizeActions = emptyList(), modifier = Modifier, connected = true)
+                                            SettingsBody()
                                         }
-                                        InspectorTabs(inspectorTab, onTab = { inspectorTab = it }, resizeActions = emptyList(), modifier = Modifier, settingsPane = true)
-                                        SettingsColumnContent()
                                     }
                                 }
 
@@ -1408,56 +1351,9 @@ internal fun AdaptiveEditorWorkspace(
                                 when (landscapePlacement) {
                                     LandscapePlacement.PREVIEW_LEFT -> {
                                         Row(Modifier.fillMaxSize()) {
-                                            Column(Modifier.weight(splitRatio).fillMaxHeight()) {
-                                                PreviewPane(Modifier.weight(1f).fillMaxWidth(), paneHeight)
-                                            }
+                                            BoardPane(Modifier.weight(splitRatio).fillMaxHeight(), page = { PreviewHeader() })
                                             SplitDivider()
-                                            Column(Modifier.weight(1f - splitRatio).fillMaxHeight()) {
-                                                // The settings sit after every clip in the ONE grid, so a compact heading outside the grid
-                                                // (not a second scroll) jumps straight to that footer; 클립 N is not repeated inside the grid.
-                                                Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    Text(
-                                                        "클립 ${project.scenes.size}",
-                                                        Modifier.weight(1f),
-                                                        style = MaterialTheme.typography.titleMedium,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    TextButton(
-                                                        shape = EditorButtonShape,
-                                                        onClick = {
-                                                            val footerIndex = (gridScrollState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                                            // Remember the clip list position, but never overwrite it while already at the footer.
-                                                            if (gridScrollState.firstVisibleItemIndex < footerIndex) {
-                                                                settingsReturnIndex = gridScrollState.firstVisibleItemIndex
-                                                                settingsReturnOffset = gridScrollState.firstVisibleItemScrollOffset
-                                                            }
-                                                            coroutineScope.launch { gridScrollState.animateScrollToItem(footerIndex) }
-                                                        },
-                                                        modifier = Modifier.heightIn(min = IconHitTarget),
-                                                    ) { Text("설정으로 ↓", maxLines = 1) }
-                                                }
-                                                BoardPane(
-                                                    Modifier.weight(1f).fillMaxWidth(),
-                                                    titleInGrid = false,
-                                                    footer = {
-                                                        Column(Modifier.fillMaxWidth()) {
-                                                            TextButton(
-                                                                shape = EditorButtonShape,
-                                                                onClick = {
-                                                                    coroutineScope.launch {
-                                                                        val lastIndex = (gridScrollState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0)
-                                                                        gridScrollState.scrollToItem(settingsReturnIndex.coerceIn(0, lastIndex), settingsReturnOffset.coerceAtLeast(0))
-                                                                    }
-                                                                },
-                                                                modifier = Modifier.heightIn(min = IconHitTarget),
-                                                            ) { Text("클립으로 ↑", maxLines = 1) }
-                                                            InspectorContent()
-                                                        }
-                                                    },
-                                                )
-                                            }
+                                            InspectorPane(Modifier.weight(1f - splitRatio).fillMaxHeight())
                                         }
                                     }
                                     LandscapePlacement.CLIPS_LEFT -> {
@@ -1468,7 +1364,7 @@ internal fun AdaptiveEditorWorkspace(
                                             // highlighted in the clip list and in the 자막·구간 heading, not again under the picture.
                                             Column(Modifier.weight(1f - splitRatio).fillMaxHeight()) {
                                                 Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
-                                                    PreviewAndTabs(tabsBelowPicture = false, stageHeight = paneHeight * 0.8f - 13.dp)
+                                                    Stage(paneHeight * 0.8f - 13.dp)
                                                 }
                                                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(landscapeRightScroll)) { InspectorContent() }
                                             }
@@ -1481,259 +1377,59 @@ internal fun AdaptiveEditorWorkspace(
                                             // Picture + timeline stay fixed (same bounded size as 클립 좌측), only the clip board scrolls.
                                             Column(Modifier.weight(1f - splitRatio).fillMaxHeight()) {
                                                 Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
-                                                    PreviewAndTabs(tabsBelowPicture = false, stageHeight = paneHeight * 0.8f - 13.dp)
+                                                    Stage(paneHeight * 0.8f - 13.dp)
                                                 }
                                                 BoardPane(Modifier.weight(1f).fillMaxWidth(), page = null)
                                             }
                                         }
                                     }
                                 }
-                            } else if (isPhone) {
-                                @Composable
-                                fun PhoneToolContent() {
-                                    when (phoneTool) {
-                                        PhoneTool.BOARD -> {
-                                            Board(
-                                                fixedColumns = columns,
-                                                maxColumns = maxColumns,
-                                                onColumnsChange = { phoneColumns = it },
-                                                thumbnailAspect = thumbAspect,
-                                                compactCells = compactCells,
-                                                modifier = Modifier.fillMaxSize(),
-                                                page = null,
-                                                forceClips = true,
-                                            )
-                                        }
-                                        PhoneTool.TRIM -> {
-                                            Column(
-                                                Modifier
-                                                    .fillMaxSize()
-                                                    .verticalScroll(rememberScrollState())
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                SceneSection(session, selectedScene, selectedSource, model, ::selectOnly, clipPlayback, phoneCompact = true)
-                                                Spacer(Modifier.height(32.dp))
-                                            }
-                                        }
-                                        PhoneTool.EFFECT -> {
-                                            Column(
-                                                Modifier
-                                                    .fillMaxSize()
-                                                    .verticalScroll(rememberScrollState())
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                val effectScene = selectedScene
-                                                val effectSource = selectedSource
-                                                if (effectScene != null && effectSource != null) {
-                                                    val effectNumber = project.scenes.indexOfFirst { it.key == effectScene.key } + 1
-                                                    Text(
-                                                        "${effectNumber}번 클립 · ${effectSource.name}",
-                                                        style = MaterialTheme.typography.labelLarge,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    SceneAdvancedSection(effectScene, effectSource, model, clipPlayback, showsTitle = false, asMenu = true)
-                                                } else {
-                                                    Text("효과를 적용할 클립을 먼저 선택해 주세요.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                                }
-                                                Spacer(Modifier.height(32.dp))
-                                            }
-                                        }
-                                        PhoneTool.CAPTION -> {
-                                            Column(
-                                                Modifier
-                                                    .fillMaxSize()
-                                                    .verticalScroll(rememberScrollState())
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                InspectorBody(Modifier.fillMaxWidth()) {
-                                                    val single = body.single
-                                                    if (single != null) {
-                                                        single()
-                                                    } else {
-                                                        body.left()
-                                                        body.right?.let { right ->
-                                                            if (body.dividerBetween) HorizontalDivider()
-                                                            right()
-                                                        }
-                                                    }
-                                                }
-                                                Spacer(Modifier.height(32.dp))
-                                            }
-                                        }
-                                        PhoneTool.SOUND -> {
-                                            Column(
-                                                Modifier
-                                                    .fillMaxSize()
-                                                    .verticalScroll(rememberScrollState())
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                InspectorBody(Modifier.fillMaxWidth()) {
-                                                    body.left()
-                                                    body.right?.let { right ->
-                                                        if (body.dividerBetween) HorizontalDivider()
-                                                        right()
-                                                    }
-                                                }
-                                                Spacer(Modifier.height(32.dp))
-                                            }
-                                        }
-                                        PhoneTool.SCREEN -> {
-                                            Column(
-                                                Modifier
-                                                    .fillMaxSize()
-                                                    .verticalScroll(rememberScrollState())
-                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                InspectorBody(Modifier.fillMaxWidth()) {
-                                                    val single = body.single
-                                                    if (single != null) {
-                                                        single()
-                                                    } else {
-                                                        body.left()
-                                                        body.right?.let { right ->
-                                                            if (body.dividerBetween) HorizontalDivider()
-                                                            right()
-                                                        }
-                                                    }
-                                                }
-                                                Spacer(Modifier.height(32.dp))
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if (phoneLowLandscape) {
-                                    Row(Modifier.fillMaxSize()) {
-                                        Column(Modifier.weight(0.5f).fillMaxHeight()) {
-                                            PreviewAndTabs()
-                                        }
-                                        VerticalHairline()
-                                        Column(Modifier.weight(0.5f).fillMaxHeight()) {
-                                            MacSegmentedControl(
-                                                options = PhoneTool.entries.map { it to it.title },
-                                                selected = phoneTool,
-                                                onSelect = { tool ->
-                                                    phoneTool = tool
-                                                    when (tool) {
-                                                        PhoneTool.TRIM, PhoneTool.BOARD, PhoneTool.EFFECT -> inspectorTab = InspectorTab.SCENE
-                                                        PhoneTool.CAPTION -> inspectorTab = InspectorTab.CAPTION
-                                                        PhoneTool.SOUND -> inspectorTab = InspectorTab.SOUND
-                                                        PhoneTool.SCREEN -> inspectorTab = InspectorTab.SCREEN
-                                                    }
-                                                },
-                                                modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp),
-                                            )
-                                            Box(Modifier.weight(1f).fillMaxWidth()) {
-                                                PhoneToolContent()
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Column(Modifier.fillMaxSize()) {
-                                        // 1. Aspect-correct preview + compact transport (play/time/undo-redo) + timeline
-                                        PreviewAndTabs()
-                                        // 2. One clear tool choice bar (no duplicate tab stacks)
-                                        MacSegmentedControl(
-                                            options = PhoneTool.entries.map { it to it.title },
-                                            selected = phoneTool,
-                                            onSelect = { tool ->
-                                                phoneTool = tool
-                                                when (tool) {
-                                                    PhoneTool.TRIM, PhoneTool.BOARD, PhoneTool.EFFECT -> inspectorTab = InspectorTab.SCENE
-                                                    PhoneTool.CAPTION -> inspectorTab = InspectorTab.CAPTION
-                                                    PhoneTool.SOUND -> inspectorTab = InspectorTab.SOUND
-                                                    PhoneTool.SCREEN -> inspectorTab = InspectorTab.SCREEN
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
-                                        )
-                                        // 3. Tool details open contextually below, fully scrollable, sliders reachable
-                                        Box(Modifier.weight(1f).fillMaxWidth()) {
-                                            PhoneToolContent()
-                                        }
-                                    }
-                                }
                             } else {
-                                if ((inspectorTab == InspectorTab.SCENE || inspectorTab == InspectorTab.PLAN) && !(isPhone && phonePreviewOnly)) {
-                                    // Phone: the picture + timeline (the one shared player) stay fixed on top at their compact height,
-                                    // the selected clip is named under them, and only the clip board below scrolls.
-                                    Column(Modifier.fillMaxSize()) {
-                                        PreviewAndTabs()
-                                        SelectedClipLine()
-                                        Board(
-                                            fixedColumns = columns,
-                                            maxColumns = maxColumns,
-                                            onColumnsChange = { phoneColumns = it },
-                                            thumbnailAspect = thumbAspect,
-                                            compactCells = compactCells,
-                                            modifier = Modifier.weight(1f).fillMaxWidth(),
-                                            page = null,
-                                            forceClips = true,
-                                        )
-                                    }
-                                } else {
-                                    // Phone settings: the picture + timeline (the one shared player) stay fixed on top so an effect can be
-                                    // judged while adjusting; only the selected tool's detail below scrolls. Other layouts keep one page scroll.
-                                    val phoneSettingsTabs = isPhone && inspectorTab != InspectorTab.SCENE && inspectorTab != InspectorTab.PLAN
-                                    // 미리보기 role (selected clip's tools) also keeps picture + timeline fixed, like the settings tools.
-                                    val phoneSettingsFixedTop = phoneSettingsTabs || (isPhone && phonePreviewOnly)
-                                    // Low phone landscape: header + picture + timeline + footer would take the whole height, so the
-                                    // same fixed picture/timeline/selected-clip area and the same tools scroll sit side by side.
-                                    @Composable
-                                    fun PhoneToolsScroll(scrollModifier: Modifier) {
-                                        Column(scrollModifier.verticalScroll(rememberScrollState())) {
-                                            if (!phoneSettingsFixedTop) PreviewAndTabs()
-                                            if (phoneSettingsTabs) Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
-                                                InspectorTabs(inspectorTab, onTab = { inspectorTab = it }, resizeActions = emptyList(), modifier = Modifier, settingsPane = true)
-                                            }
-                                            InspectorBody(Modifier.fillMaxWidth()) {
-                                                val single = body.single
-                                                if (single != null) {
-                                                    single()
-                                                } else {
-                                                    body.left()
-                                                    body.right?.let { right ->
-                                                        if (body.dividerBetween) HorizontalDivider()
-                                                        right()
+                                Board(
+                                    fixedColumns = columns,
+                                    maxColumns = maxColumns,
+                                    onColumnsChange = { phoneColumns = it },
+                                    thumbnailAspect = thumbAspect,
+                                    compactCells = compactCells,
+                                    modifier = Modifier.fillMaxSize(),
+                                    forceClips = !showingDraft && phoneTool == PhoneTool.BOARD,
+                                    page = {
+                                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Header()
+                                                Stage(paneHeight)
+                                            DraftActions()
+                                            if (!showingDraft) {
+                                                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    PhoneTool.entries.forEach { tool ->
+                                                        FilterChip(selected = phoneTool == tool, onClick = {
+                                                            phoneTool = tool
+                                                            inspectorTab = when (tool) {
+                                                                PhoneTool.TRIM, PhoneTool.BOARD, PhoneTool.EFFECT -> InspectorTab.SCENE
+                                                                PhoneTool.CAPTION -> InspectorTab.CAPTION
+                                                                PhoneTool.SOUND -> InspectorTab.SOUND
+                                                                PhoneTool.SCREEN -> InspectorTab.SCREEN
+                                                            }
+                                                        }, label = { Text(tool.title) })
                                                     }
                                                 }
+                                                when (phoneTool) {
+                                                    PhoneTool.TRIM -> SceneSection(session, selectedScene, selectedSource, model, ::selectOnly, clipPlayback, phoneCompact = true)
+                                                    PhoneTool.EFFECT -> if (selectedScene != null && selectedSource != null) {
+                                                        Text(selectedSource.name, style = MaterialTheme.typography.titleSmall)
+                                                        SceneAdvancedSection(selectedScene, selectedSource, model, clipPlayback, showsTitle = false, asMenu = true)
+                                                    }
+                                                    PhoneTool.BOARD -> Unit
+                                                    else -> SettingsBody()
+                                                }
                                             }
+                                            if (!imeVisible) EditFooter()
                                         }
-                                    }
-                                    if (phoneLowLandscape) {
-                                        Row(Modifier.fillMaxSize()) {
-                                            // Left: fixed, bounded picture + compact timeline (no page scroll). Right: fixed selected-clip line, then the tools scroll.
-                                            Column(Modifier.weight(0.5f).fillMaxHeight()) {
-                                                PreviewAndTabs()
-                                            }
-                                            VerticalHairline()
-                                            Column(Modifier.weight(0.5f).fillMaxHeight()) {
-                                                SelectedClipLine()
-                                                PhoneToolsScroll(Modifier.weight(1f).fillMaxWidth())
-                                            }
-                                        }
-                                    } else {
-                                        Column(Modifier.fillMaxSize()) {
-                                            if (phoneSettingsFixedTop) {
-                                                PreviewAndTabs()
-                                                // Named right under the fixed picture + timeline, outside the tools scroll.
-                                                SelectedClipLine()
-                                            }
-                                            PhoneToolsScroll(Modifier.weight(1f).fillMaxWidth())
-                                        }
-                                    }
-                                }
+                                    },
+                                )
                             }
                         }
                         // The footer sits outside the page scroll; it yields to the keyboard while typing.
-                        if (!imeVisible && !isPhone) EditFooter()
+                        if (!imeVisible && !isPhone && !showingDraft) EditFooter()
                     }
                 }
             }
@@ -2021,9 +1717,10 @@ internal fun AdaptiveEditorWorkspace(
 
     if (session.musicExportPrompt && session.musicTrack == null && session.unavailableMusic != null) {
         // 음악 없이 만들기 started from 편집 opens the made-video screen once its draft save succeeds, like 내보내기.
-        MissingMusicExportDialog(session, model, onStarted = { phase = EditorPhase.EXPORT })
+        MissingMusicExportDialog(session, model, saveToPhoneHard = quickSaveRequested, onStarted = { phase = EditorPhase.EXPORT })
     }
 
+    if (showDuration) DraftDurationDialog(session, model, onDismiss = { showDuration = false })
     if (showMusicPicker) {
         UnifiedMusicPickerDialog(
             model = model,
@@ -2043,15 +1740,23 @@ internal fun AdaptiveEditorWorkspace(
             Column(Modifier.fillMaxWidth().padding(bottom = 16.dp)) {
                 val phoneHardSaved = session.saved
                 ListItem(
-                    headlineContent = { Text(if (phoneHardSaved) "폰하드에 저장됨" else "폰하드에 저장") },
+                    headlineContent = { Text(if (phoneHardSaved) "폰하드에 저장한 파일 열기" else "폰하드에 저장") },
                     leadingContent = { Icon(if (phoneHardSaved) Icons.Default.CheckCircle else Icons.Default.Download, null) },
-                    modifier = Modifier.clickable(enabled = saveReady && !phoneHardSaved) {
+                    modifier = Modifier.clickable(enabled = saveReady) {
                         exportSheet = false
-                        model.saveTrailer()
+                        if (phoneHardSaved) model.openSavedMovie(session.movieEditOwner()) else model.saveTrailer()
                     },
                 )
                 ListItem(
-                    headlineContent = { Text("공유") },
+                    headlineContent = { Text("완성 영화 보관함에 담기") },
+                    leadingContent = { Icon(Icons.Default.VideoLibrary, null) },
+                    modifier = Modifier.clickable(enabled = saveReady) {
+                        exportSheet = false
+                        model.completeTrailerToCollection(session.title ?: session.displayTitle)
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text("다른 앱으로 공유") },
                     leadingContent = { Icon(Icons.Default.Share, null) },
                     modifier = Modifier.clickable(enabled = saveReady) {
                         exportSheet = false
@@ -2074,6 +1779,8 @@ internal val EditorButtonShape = RoundedCornerShape(10.dp)
 private fun EditorHeader(
     session: TrailerSession,
     editing: Boolean,
+    draftOverview: Boolean,
+    onSaveMovie: () -> Unit,
     onClose: () -> Unit,
     onRename: () -> Unit,
     onUndo: () -> Unit,
@@ -2081,9 +1788,6 @@ private fun EditorHeader(
     landscapePlacement: LandscapePlacement? = null,
     onLandscapePlacementChange: ((LandscapePlacement) -> Unit)? = null,
     isPhone: Boolean = false,
-    onExport: (() -> Unit)? = null,
-    exportButtonLabel: String = "내보내기",
-    exportEnabled: Boolean = true,
 ) {
     val palette = themePalette()
     val project = session.editor
@@ -2091,10 +1795,34 @@ private fun EditorHeader(
         EditorSaveState.FAILED -> "편집본 저장 실패"
         else -> ""
     }
-    val counts = "재료 ${session.sources.size}개 · 클립 ${project?.scenes?.size ?: 0}개 · ${trailerLengthTitle(session.totalDuration)}"
-    val metadataText = listOf(counts, saveLabel, if (project?.autoPlan == false) "직접 편집" else "자동 추천").filter { it.isNotBlank() }.joinToString(" · ")
+    val headerTitle = if (draftOverview && session.title.isNullOrBlank()) {
+        if (session.isMusicOverlayMode) "뮤직비디오 편집" else if (session.isTrailerPreview) "예고편 편집" else "영화 편집"
+    } else session.displayTitle
+    val counts = "재료 ${session.sources.size}개 · 클립 ${project?.scenes?.count { !it.excluded } ?: 0}개 · ${seconds1(session.totalDuration)}"
+    val metadataText = if (draftOverview) saveLabel else listOf(counts, saveLabel, if (project?.autoPlan == false) "직접 편집" else "자동 추천").filter { it.isNotBlank() }.joinToString(" · ")
 
     BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (draftOverview) {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onClose) {
+                        androidx.compose.material3.Icon(Icons.AutoMirrored.Filled.ArrowBack, "편집 닫기", Modifier.size(22.dp))
+                    }
+                    Text(headerTitle, Modifier.weight(1f).clickable(onClickLabel = "작품 이름 바꾸기", onClick = onRename)
+                        .padding(horizontal = 4.dp), style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Button(onSaveMovie, enabled = !session.busy && session.export?.running != true && project?.scenes?.any { !it.excluded } == true,
+                        shape = RoundedCornerShape(12.dp), modifier = Modifier.heightIn(min = 48.dp)
+                            .semantics { contentDescription = "폰하드에 영화 저장" }, contentPadding = PaddingValues(horizontal = 14.dp)) {
+                        androidx.compose.material3.Icon(Icons.Default.Download, null, Modifier.size(20.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("저장")
+                    }
+                }
+                if (saveLabel.isNotEmpty()) Text(saveLabel, style = MaterialTheme.typography.labelSmall, color = palette.danger)
+            }
+            return@BoxWithConstraints
+        }
         val isCompactHeader = isPhone || maxWidth < 480.dp
         if (isCompactHeader && editing) {
             Column(
@@ -2109,54 +1837,21 @@ private fun EditorHeader(
                         PackIcon(PackGlyph.BACK, "편집 닫기 (편집본 자동 저장)", Modifier.size(ToolbarActionIcon))
                     }
                     Text(
-                        session.displayTitle,
+                        headerTitle,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 17.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f).clickable(onClickLabel = "프로젝트 이름 바꾸기", onClick = onRename).padding(horizontal = 4.dp),
                     )
-                    if (isPhone && onExport != null) {
-                        val (w, h) = session.format.resolveDimensions(session.scenes.map { it.source }.ifEmpty { session.sources })
-                        val resTag = when {
-                            maxOf(w, h) >= 3840 -> "4K"
-                            maxOf(w, h) >= 2560 -> "2K"
-                            maxOf(w, h) >= 1920 -> "FHD"
-                            maxOf(w, h) >= 1280 -> "HD"
-                            else -> "SD"
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier.padding(end = 6.dp),
-                        ) {
-                            Text(
-                                resTag,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Button(
-                            shape = EditorButtonShape,
-                            onClick = onExport,
-                            enabled = exportEnabled,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            modifier = Modifier.heightIn(min = 34.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = palette.solidAction, contentColor = palette.onAccent),
-                        ) {
-                            Text(exportButtonLabel, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
-                        }
-                    } else {
-                        IconButton(onClick = onUndo, enabled = session.canUndo && !session.busy, modifier = Modifier.size(IconHitTarget)) {
-                            Icon(Icons.AutoMirrored.Filled.Undo, "실행 취소", Modifier.size(ToolbarActionIcon))
-                        }
-                        IconButton(onClick = onRedo, enabled = session.canRedo && !session.busy, modifier = Modifier.size(IconHitTarget)) {
-                            Icon(Icons.AutoMirrored.Filled.Redo, "다시 실행", Modifier.size(ToolbarActionIcon))
-                        }
+                    IconButton(onClick = onUndo, enabled = session.canUndo && !session.busy, modifier = Modifier.size(IconHitTarget)) {
+                        Icon(Icons.AutoMirrored.Filled.Undo, "실행 취소", Modifier.size(ToolbarActionIcon))
+                    }
+                    IconButton(onClick = onRedo, enabled = session.canRedo && !session.busy, modifier = Modifier.size(IconHitTarget)) {
+                        Icon(Icons.AutoMirrored.Filled.Redo, "다시 실행", Modifier.size(ToolbarActionIcon))
                     }
                 }
-                Text(
+                if (metadataText.isNotBlank()) Text(
                     metadataText,
                     style = MaterialTheme.typography.labelSmall,
                     color = if (session.saveState == EditorSaveState.FAILED) palette.danger else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2168,7 +1863,7 @@ private fun EditorHeader(
         } else {
             // Mac's three roles on any pane area that can hold two ≥ 240dp panes (492dp+), in both orientations. Wide headers
             // keep them inline and flexible; narrower tablets give them a full-width row under the title and undo/redo.
-            val showRoles = editing && landscapePlacement != null && onLandscapePlacementChange != null && maxWidth >= 492.dp
+            val showRoles = editing && !draftOverview && landscapePlacement != null && onLandscapePlacementChange != null && maxWidth >= 492.dp
             val rolesInline = showRoles && maxWidth >= 720.dp
             Column(Modifier.fillMaxWidth()) {
                 Row(
@@ -2181,8 +1876,8 @@ private fun EditorHeader(
                     Column(
                         Modifier.weight(1f).clickable(enabled = editing, onClickLabel = "프로젝트 이름 바꾸기", onClick = onRename).padding(vertical = 2.dp),
                     ) {
-                        Text(session.displayTitle, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
+                        Text(headerTitle, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (metadataText.isNotBlank()) Text(
                             metadataText,
                             style = MaterialTheme.typography.labelSmall,
                             color = if (session.saveState == EditorSaveState.FAILED) palette.danger else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2804,6 +2499,7 @@ private fun EditingPreviewBox(
     outroCard: TrailerTitleCard,
     modifier: Modifier = Modifier,
     timelineShown: Boolean = true,
+    showPreparationDetails: Boolean = true,
     preparationState: TrailerPreviewPreparationState? = null,
 ) {
     val cardSlot = clipPlayback.card?.takeIf { scene != null && clipPlayback.sceneKey == scene.key }
@@ -2844,8 +2540,11 @@ private fun EditingPreviewBox(
         }
 
         val engineHost = clipPlayback.previewHost
-        if (engineHost.preparing) {
-            PreviewProgressOverlay(loading = true, progress = engineHost.progress, statusText = engineHost.status, modifier = Modifier.align(Alignment.Center))
+        val showProgress = showPreparationDetails || clipPlayback.playing
+        if (engineHost.preparing && showProgress) {
+            PreviewProgressOverlay(loading = true, progress = engineHost.progress,
+                statusText = if (showPreparationDetails) engineHost.status else "재생 준비 중",
+                modifier = Modifier.align(if (showPreparationDetails) Alignment.Center else Alignment.BottomCenter))
         } else engineHost.error?.let { message ->
             Text(
                 message,
@@ -2854,7 +2553,7 @@ private fun EditingPreviewBox(
                 style = MaterialTheme.typography.labelSmall,
             )
         }
-        if (preparationState != null && preparationState.isPreparing) {
+        if (!engineHost.preparing && showProgress && preparationState != null && preparationState.isPreparing) {
             val status = if (preparationState.failedCount > 0) {
                 "미리보기 준비 중 (${preparationState.completedCount}/${preparationState.totalCount}, 실패 ${preparationState.failedCount})"
             } else {
@@ -2863,8 +2562,8 @@ private fun EditingPreviewBox(
             PreviewProgressOverlay(
                 loading = true,
                 progress = preparationState.progress,
-                statusText = status,
-                modifier = Modifier.align(Alignment.Center),
+                statusText = if (showPreparationDetails) status else "재생 준비 중",
+                modifier = Modifier.align(if (showPreparationDetails) Alignment.Center else Alignment.BottomCenter),
             )
         }
     }
@@ -2902,6 +2601,7 @@ private fun EditorStage(
     preparationState: TrailerPreviewPreparationState? = null,
     // False only in the low phone landscape stage, which has no room for the 24dp handle under the picture.
     showResizeHandle: Boolean = true,
+    draftOverview: Boolean = false,
 ) {
     // 편집 stage: the selected scene only (the whole video lives in 영상 만들기). The picture has its own bounded
     // height and the tab row under it doubles as its resize handle. While typing (showControls=false) only the
@@ -2921,10 +2621,11 @@ private fun EditorStage(
                     introCard = introCard,
                     outroCard = outroCard,
                     modifier = Modifier.fillMaxSize(),
-                    timelineShown = timeline != null && showControls,
+                    timelineShown = (timeline != null && showControls) || draftOverview,
+                    showPreparationDetails = !draftOverview,
                     preparationState = preparationState,
                 )
-                if (onTogglePlay != null && scene != null && showControls) {
+                if (onTogglePlay != null && scene != null && (showControls || draftOverview)) {
                     val handleToggle = {
                         if (clipPlayback.playing) clipPlayback.playing = false else onTogglePlay()
                     }
@@ -2937,23 +2638,15 @@ private fun EditorStage(
                     )
                     // 타임라인이 있으면 재생 단추는 그 줄 하나뿐이다(그림 탭은 같은 재생 전환). 타임라인이 없을 때만 그림 위 단추를 둔다.
                     if (timeline == null) {
-                    val isPlaying = clipPlayback.playing
-                    IconButton(
-                        onClick = handleToggle,
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(8.dp)
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.55f)),
-                    ) {
-                        Icon(
-                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                            contentDescription = if (isPlaying) "일시정지" else "재생",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                        val isPlaying = clipPlayback.playing
+                        FilledIconButton(
+                            onClick = handleToggle,
+                            modifier = Modifier.align(Alignment.BottomStart).padding(10.dp).size(if (draftOverview) 50.dp else 40.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color.Black.copy(alpha = .70f), contentColor = Color.White),
+                        ) {
+                            androidx.compose.material3.Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                if (isPlaying) "일시 정지" else "초안 재생", Modifier.size(26.dp))
+                        }
                     }
                 }
             }
@@ -3025,7 +2718,7 @@ private fun EditorStage(
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
-private fun OutputPlayer(output: File, playbackAllowed: Boolean, modifier: Modifier) {
+internal fun OutputPlayer(output: File, playbackAllowed: Boolean, modifier: Modifier) {
     val context = LocalContext.current
     val player = remember(output) {
         ExoPlayer.Builder(context).build().apply {
@@ -3235,6 +2928,7 @@ private fun seekTimeline(
     clipPlayback: ClipPlaybackState,
     onSelectScene: (Long) -> Unit,
     selectedKey: Long?,
+    selectCurrent: Boolean = false,
 ) {
     if (segments.isEmpty()) return
     val total = timelineTotal(segments)
@@ -3247,13 +2941,13 @@ private fun seekTimeline(
         // Nothing covers t (a gap, or the voiceover tail): stay on the previous clip/card and keep the real output position.
         val prev = segments.lastOrNull { it.startSec <= t } ?: segments.first()
         val key = keyOf(prev) ?: return
-        if (key != selectedKey) onSelectScene(key)
+        if (key != selectedKey || selectCurrent) onSelectScene(key)
         clipPlayback.seekUnmapped(key, (t * 1000).toLong(), sourceEndMs(key), byUser = true)
         return
     }
     val slot = seg.slot
     val key = keyOf(seg) ?: return
-    if (key != selectedKey) onSelectScene(key)
+    if (key != selectedKey || selectCurrent) onSelectScene(key)
     val outputOffsetMs = ((t - seg.startSec).coerceIn(0.0, seg.lengthSec) * 1000).toLong()
     if (slot == null) {
         // Output offset -> source position inside the scene's own window (rate applied; the window start is never touched).
@@ -3437,12 +3131,12 @@ private fun ProjectTimeline(
     fun seekToFraction(fraction: Float) {
         val list = currentSegments
         val total = timelineTotal(list)
-        seekTimeline(list, fraction.coerceIn(0f, 1f) * total, clipPlayback, onSelectScene, currentSelected)
+        seekTimeline(list, fraction.coerceIn(0f, 1f) * total, clipPlayback, onSelectScene, currentSelected, selectCurrent = true)
     }
     fun seekToScene(index: Int) {
         val scene = scenes.getOrNull(index) ?: return
         val seg = currentSegments.firstOrNull { it.scene?.key == scene.key } ?: return
-        seekTimeline(currentSegments, seg.startSec, clipPlayback, onSelectScene, currentSelected)
+        seekTimeline(currentSegments, seg.startSec, clipPlayback, onSelectScene, currentSelected, selectCurrent = true)
     }
 
     Column(
@@ -3516,13 +3210,25 @@ private fun ProjectTimeline(
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val w = size.width.coerceAtLeast(1)
-                        seekToFraction(down.position.x / w)
-                        down.consume()
+                        var scrubbing = false
                         while (true) {
                             val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                            if (!change.pressed) break
-                            seekToFraction(change.position.x / w)
-                            change.consume()
+                            if (change.isConsumed) break
+                            if (!change.pressed) {
+                                seekToFraction(change.position.x / w)
+                                change.consume()
+                                break
+                            }
+                            val dx = abs(change.position.x - down.position.x)
+                            val dy = abs(change.position.y - down.position.y)
+                            if (!scrubbing && max(dx, dy) >= viewConfiguration.touchSlop) {
+                                if (dy > dx) break
+                                scrubbing = true
+                            }
+                            if (scrubbing) {
+                                seekToFraction(change.position.x / w)
+                                change.consume()
+                            }
                         }
                     }
                 }
@@ -3937,7 +3643,7 @@ private fun ScenePreview(
                 // Same camera path, easing and timing as the exporter's PhotoMotionGlTransformation: the viewport
                 // (photo coordinates) is mapped onto this output-aspect box, so zoom and pan preview exactly.
                 val plan = photoPlan
-                val bitmap = frameBitmap
+                val bitmap = frameBitmap ?: source.thumbnail
                 if (bitmap != null && plan != null) {
                     val image = remember(bitmap) { bitmap.asImageBitmap() }
                     Canvas(Modifier.fillMaxSize()) {
@@ -3956,6 +3662,8 @@ private fun ScenePreview(
                             filterQuality = FilterQuality.Medium,
                         )
                     }
+                } else if (bitmap != null) {
+                    Image(bitmap.asImageBitmap(), source.name, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
                 } else {
                     Text(
                         "미리보기를 불러올 수 없습니다",
@@ -4185,7 +3893,6 @@ internal fun EditorSettingsPanel(
     onToggleMultiSelectMode: () -> Unit,
     onSelectAll: () -> Unit,
     onClearSelection: () -> Unit,
-    onMarkImportant: (Set<Long>, Boolean) -> Unit,
     onMove: (Set<Long>) -> Unit,
     onDuplicate: (Set<Long>) -> Unit,
     onRemove: (Set<Long>) -> Unit,
@@ -4210,13 +3917,6 @@ internal fun EditorSettingsPanel(
     val selectedScenes = remember(project.scenes, effectiveSelectedKeys) {
         project.scenes.filter { it.key in effectiveSelectedKeys }
     }
-    val photoScenes = remember(selectedScenes, sourcesById) {
-        selectedScenes.filter { sourcesById[it.sourceId]?.isImage == true }
-    }
-    val photoKeys = remember(photoScenes) { photoScenes.map { it.key }.toSet() }
-    val hasPhotos = photoKeys.isNotEmpty()
-    val allPhotosImportant = hasPhotos && photoScenes.all { sourcesById[it.sourceId]?.isImportant == true }
-
     Surface(
         modifier = modifier
             .fillMaxWidth()
@@ -4327,35 +4027,6 @@ internal fun EditorSettingsPanel(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (hasPhotos) {
-                        val importantBorder = if (allPhotosImportant) Color(0xFFE65100) else MaterialTheme.colorScheme.outlineVariant
-                        val importantBg = if (allPhotosImportant) Color(0xFFFFF3E0) else Color.Transparent
-                        val importantContentColor = if (allPhotosImportant) Color(0xFFE65100) else MaterialTheme.colorScheme.onSurfaceVariant
-                        OutlinedButton(
-                            onClick = { onMarkImportant(photoKeys, !allPhotosImportant) },
-                            shape = EditorButtonShape,
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = importantBg,
-                                contentColor = importantContentColor,
-                            ),
-                            border = BorderStroke(1.dp, importantBorder),
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .heightIn(min = if (isTablet) 28.dp else 30.dp)
-                                .semantics {
-                                    contentDescription = if (allPhotosImportant) "중요 사진 해제" else "중요 사진 설정"
-                                },
-                        ) {
-                            Text(
-                                "중요",
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                                fontWeight = if (allPhotosImportant) FontWeight.Bold else FontWeight.Normal,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-
                     if (multiActive) {
                         val allSelected = project.scenes.isNotEmpty() && effectiveSelectedKeys.size == project.scenes.size
                         TextButton(
@@ -4505,13 +4176,13 @@ internal fun EditorSettingsPanel(
                             )
                         }
                         Slider(
-                            value = length.coerceIn(MIN_EDITOR_PHOTO_SCENE_SECONDS.toFloat(), MAX_EDITOR_PHOTO_SCENE_SECONDS.toFloat()),
+                            value = length.coerceIn(photoDurationSliderRange(selectedScene.length)),
                             onValueChange = {
                                 baselines.putIfAbsent(selectedScene.key, selectedScene.start to selectedScene.length)
                                 length = (it * 10).roundToInt() / 10f
                             },
                             onValueChangeFinished = { model.editorTrimScene(selectedScene.key, 0.0, length.toDouble()) },
-                            valueRange = MIN_EDITOR_PHOTO_SCENE_SECONDS.toFloat()..MAX_EDITOR_PHOTO_SCENE_SECONDS.toFloat(),
+                            valueRange = photoDurationSliderRange(selectedScene.length),
                             modifier = Modifier.weight(1f).semantics { contentDescription = "사진 클립 길이" },
                         )
                     }
@@ -4592,7 +4263,6 @@ private fun SceneBoard(
     onMoveStep: (Long, Int) -> Unit,
     onDuplicate: (Set<Long>) -> Unit,
     onRemove: (Set<Long>) -> Unit,
-    onMarkImportant: ((Set<Long>, Boolean) -> Unit)? = null,
     onAddMaterial: () -> Unit,
     gridState: LazyGridState,
     onRequestMoveDialog: (Set<Long>) -> Unit,
@@ -4734,9 +4404,6 @@ private fun SceneBoard(
     // always-visible row of four outlined actions on the current clip or the selected clips. Same callbacks as the phone toolbar.
     val macToolbar: @Composable () -> Unit = {
         val selectedScenes = project.scenes.filter { it.key in effectiveSelectedKeys }
-        val photoKeys = selectedScenes.filter { sourcesById[it.sourceId]?.isImage == true }.map { it.key }.toSet()
-        val allPhotosImportant = photoKeys.isNotEmpty() &&
-            selectedScenes.filter { it.key in photoKeys }.all { sourcesById[it.sourceId]?.isImportant == true }
         val hasSelection = effectiveSelectedKeys.isNotEmpty()
         val currentIndex = project.scenes.indexOfFirst { it.key == selectedKey }
         val infoText = when {
@@ -4744,7 +4411,6 @@ private fun SceneBoard(
             currentIndex >= 0 -> "${currentIndex + 1}/${project.scenes.size}번"
             else -> "전체 ${project.scenes.size}개"
         }
-        val important = Color(0xFFFFB300)
         val actionModifier = Modifier.minimumInteractiveComponentSize().heightIn(min = 34.dp)
         val actionPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
         val actionText = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp)
@@ -4767,30 +4433,6 @@ private fun SceneBoard(
                         maxLines = 1,
                     )
                     Box(Modifier.align(Alignment.CenterVertically)) { columnsControl() }
-                    // 중요 사진 applies to the photos among the current/selected clips; a video-only selection disables it.
-                    if (onMarkImportant != null) {
-                        OutlinedButton(
-                            shape = EditorButtonShape,
-                            onClick = { onMarkImportant(photoKeys, !allPhotosImportant) },
-                            enabled = photoKeys.isNotEmpty(),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = if (allPhotosImportant) important else MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
-                            border = BorderStroke(
-                                1.dp,
-                                (if (allPhotosImportant) important else MaterialTheme.colorScheme.outlineVariant).copy(alpha = if (photoKeys.isNotEmpty()) 1f else 0.4f),
-                            ),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .align(Alignment.CenterVertically)
-                                .then(actionModifier)
-                                .semantics { contentDescription = if (allPhotosImportant) "중요 사진 해제" else "중요 사진 설정" },
-                        ) {
-                            Icon(if (allPhotosImportant) Icons.Default.Star else Icons.Default.StarBorder, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text("중요 사진", style = actionText, fontWeight = if (allPhotosImportant) FontWeight.Bold else FontWeight.Normal, maxLines = 1)
-                        }
-                    }
                     if (multiActive) {
                         val allSelected = project.scenes.isNotEmpty() && effectiveSelectedKeys.size == project.scenes.size
                         TextButton(
@@ -4906,7 +4548,6 @@ private fun SceneBoard(
         itemsIndexed(indexedScenes, key = { _, item -> item.second.key }) { _, (originalIndex, scene) ->
             val source = sourcesById[scene.sourceId] ?: return@itemsIndexed
             val isSelected = scene.key in selectedKeys || scene.key == selectedKey
-            val isImportantPhoto = source.isImage && source.isImportant
             val thumb by produceState<Bitmap?>(source.thumbnail, source.file, scene.start) {
                 if (value == null || !source.isImage) {
                     value = withContext(Dispatchers.IO) { loadFrame(source.file, source.isImage, scene.start, 220) } ?: value
@@ -4959,23 +4600,6 @@ private fun SceneBoard(
                                 text = { Text("클립 삭제 (원본 파일은 유지)") },
                                 onClick = { menuSceneKey = null; onRemove(setOf(scene.key)) },
                             )
-                            if (source.isImage && onMarkImportant != null) {
-                                DropdownMenuItem(
-                                    text = { Text(if (source.isImportant) "일반 사진으로 변경" else "중요 사진으로 설정") },
-                                    leadingIcon = {
-                                        Icon(
-                                            if (source.isImportant) Icons.Default.StarBorder else Icons.Default.Star,
-                                            null,
-                                            Modifier.size(18.dp),
-                                            tint = if (source.isImportant) Color.Unspecified else Color(0xFFFFB300),
-                                        )
-                                    },
-                                    onClick = {
-                                        menuSceneKey = null
-                                        onMarkImportant(setOf(scene.key), !source.isImportant)
-                                    },
-                                )
-                            }
                             if (onOpenCaption != null) {
                                 DropdownMenuItem(
                                     text = { Text("자막·구간") },
@@ -4994,7 +4618,7 @@ private fun SceneBoard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics {
-                        contentDescription = "${originalIndex + 1}번 클립, ${source.name}, ${if (isImportantPhoto) "중요 사진, " else ""}${seconds1(scene.length)}"
+                        contentDescription = "${originalIndex + 1}번 클립, ${source.name}, ${seconds1(scene.length)}"
                         this.selected = isSelected
                         customActions = listOf(
                             CustomAccessibilityAction("앞으로 이동") { onMoveStep(scene.key, -1); true },
@@ -5014,7 +4638,7 @@ private fun SceneBoard(
             ) {
                 if (boardDisplayMode == BoardDisplayMode.DETAIL) {
                     val captionText = scene.caption?.text?.trim()?.takeIf { it.isNotEmpty() }
-                    val kindText = if (source.isImage) (if (source.isImportant) "★ 중요 사진" else "사진") else "영상"
+                    val kindText = if (source.isImage) "사진" else "영상"
                     val lengthText = if (source.isImage) {
                         "재생 ${seconds1(scene.length)}"
                     } else {
@@ -5037,14 +4661,6 @@ private fun SceneBoard(
                                     contentDescription = null,
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Crop,
-                                )
-                            }
-                            if (isImportantPhoto) {
-                                Icon(
-                                    Icons.Default.Star,
-                                    contentDescription = "중요 사진",
-                                    tint = Color(0xFFFFB300),
-                                    modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(14.dp),
                                 )
                             }
                         }
@@ -5112,20 +4728,6 @@ private fun SceneBoard(
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 11.sp),
                             )
-                            if (isImportantPhoto) {
-                                Box(
-                                    Modifier
-                                        .background(Color(0xFFE65100).copy(alpha = 0.88f), RoundedCornerShape(4.dp))
-                                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                                ) {
-                                    Icon(
-                                        Icons.Default.Star,
-                                        contentDescription = "중요 사진",
-                                        tint = Color.White,
-                                        modifier = Modifier.size(12.dp),
-                                    )
-                                }
-                            }
                         }
                         if (boardDisplayMode == BoardDisplayMode.POSTER) {
                             cellAction(Modifier.align(Alignment.TopEnd))
@@ -5159,8 +4761,8 @@ private fun SceneBoard(
                             if (!effectiveCompact) {
                                 cellAction(Modifier.align(Alignment.TopEnd))
                                 // Media Kind tag (bottom-left)
-                                val tagBg = if (isImportantPhoto) Color(0xFFE65100).copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.65f)
-                                val tagText = if (source.isImage) (if (source.isImportant) "★ 중요" else "사진") else "영상"
+                                val tagBg = Color.Black.copy(alpha = 0.65f)
+                                val tagText = if (source.isImage) "사진" else "영상"
                                 Text(
                                     tagText,
                                     Modifier
@@ -5171,7 +4773,7 @@ private fun SceneBoard(
                                     color = Color.White,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontSize = 10.sp,
-                                        fontWeight = if (isImportantPhoto) FontWeight.Bold else FontWeight.Normal,
+                                        fontWeight = FontWeight.Normal,
                                     ),
                                 )
                             }
@@ -5455,20 +5057,22 @@ private fun TitleCardInlineEditor(
     isRankingBackgroundChoices: Boolean = false,
 ) {
     val context = LocalContext.current
-    var draftCard by remember(card) { mutableStateOf(card) }
+    val privacyEpoch by com.armsone.nasfinder.data.PrivacyMode.epoch.collectAsStateWithLifecycle()
+    val owner = remember(session.directory, session.draftId, session.originPrivate, privacyEpoch) { session.movieEditOwner() }
+    var draftCard by remember(owner,card) { mutableStateOf(card) }
     var selectedStyleTarget by rememberSaveable { mutableStateOf(TitleCardStyleTarget.TITLE) }
     var fontListExpanded by rememberSaveable { mutableStateOf(false) }
     val sheetName = if (isIntro) "시작 화면 설정" else "마지막 화면 설정"
     val toggleLabel = if (isIntro) "시작 화면 사용" else "마지막 화면 사용"
     val bgToggleLabel = if (isIntro) "첫 사진/영상 배경 사용" else "마지막 사진/영상 배경 사용"
 
-    LaunchedEffect(rankedBackgroundChoices, draftCard.enabled, draftCard.usesFirstOrLastImage) {
+    LaunchedEffect(owner, rankedBackgroundChoices, draftCard.enabled, draftCard.usesFirstOrLastImage) {
         if (draftCard.enabled && draftCard.usesFirstOrLastImage && draftCard.backgroundSourceId == null) {
             val rec1 = rankedBackgroundChoices.firstOrNull()?.choice
             if (rec1 != null) {
                 val updated = draftCard.copy(backgroundSourceId = rec1.source.id, backgroundTimestamp = rec1.timestamp)
                 draftCard = updated
-                if (isIntro) model.editorSetIntroCard(updated) else model.editorSetOutroCard(updated)
+                if (isIntro) model.editorSetIntroCard(updated, owner) else model.editorSetOutroCard(updated, owner)
             }
         }
     }
@@ -5510,9 +5114,10 @@ private fun TitleCardInlineEditor(
     }
 
     fun commit(updated: TrailerTitleCard) {
+        if (!model.ownsMovieEdit(owner)) return
         draftCard = updated
-        if (isIntro) model.editorSetIntroCard(updated)
-        else model.editorSetOutroCard(updated)
+        if (isIntro) model.editorSetIntroCard(updated, owner)
+        else model.editorSetOutroCard(updated, owner)
     }
 
     val activeStyle = remember(draftCard.titleStyle, draftCard.subtitleStyle, selectedStyleTarget, bodyCaption) {
@@ -5576,6 +5181,12 @@ private fun TitleCardInlineEditor(
         }
 
         if (draftCard.enabled) {
+            if (!isIntro) {
+                key(owner) {
+                    TravelEndingControls(draftCard, session.scenes.map { it.source }, { model.ownsMovieEdit(owner) }, ::commit)
+                }
+            }
+
             // Title and Subtitle fields
             OutlinedTextField(
                 value = draftCard.title,
@@ -6409,6 +6020,7 @@ private fun editorInspectorColumns(
     model: NasFinderViewModel,
     onSelectScene: (Long) -> Unit,
     onOpenMusicPicker: () -> Unit,
+    onOpenDuration: () -> Unit,
     rankedBackgroundChoices: List<RankedBackgroundChoice> = emptyList(),
     isRankingBackgroundChoices: Boolean = false,
     clipPlayback: ClipPlaybackState? = null,
@@ -6490,7 +6102,7 @@ private fun editorInspectorColumns(
         left = {
             ScreenFitSection(scene, source, model)
             HorizontalDivider()
-            PlanLengthSection(session, model)
+            PlanLengthSection(session, model, onOpenDuration)
         },
         right = {
             ScreenFormatSection(session, model)
@@ -6502,7 +6114,7 @@ private fun editorInspectorColumns(
             HorizontalDivider()
             ScreenFormatSection(session, model)
             HorizontalDivider()
-            PlanLengthSection(session, model)
+            PlanLengthSection(session, model, onOpenDuration)
             HorizontalDivider()
             PlanOptionsSection(session, model, onOpenMusicPicker)
         },
@@ -6563,17 +6175,6 @@ private fun InspectorTabs(tab: InspectorTab, onTab: (InspectorTab) -> Unit, resi
             tabs.forEach { entry ->
                 TrailerChoice(entry.title, shownTab == entry, Modifier.weight(1f).then(tabHeightMod).then(tabModifier)) { onTab(entry) }
             }
-        }
-    }
-}
-
-/** The 클립/설정 switch under the fixed portrait preview; its row also carries the vertical preview-resize drag. */
-@Composable
-private fun PortraitPaneSwitch(pane: PortraitPane, onPane: (PortraitPane) -> Unit, resizeActions: List<CustomAccessibilityAction>, modifier: Modifier) {
-    val tabModifier = if (resizeActions.isEmpty()) Modifier else Modifier.semantics { customActions = resizeActions }
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        PortraitPane.entries.forEach { entry ->
-            TrailerChoice(entry.title, pane == entry, Modifier.weight(1f).heightIn(min = IconHitTarget).then(tabModifier)) { onPane(entry) }
         }
     }
 }
@@ -6641,6 +6242,9 @@ private fun SceneSection(session: TrailerSession, scene: EditorScene?, source: T
     }
     val project = session.editor ?: return
     val index = project.scenes.indexOfFirst { it.key == scene.key }
+    androidx.compose.runtime.key(scene.key) {
+        TrailerMotionChoiceControl(source, project.scenes.count { it.sourceId == source.id }, model)
+    }
     val outputLength = remember(project, scene.key) { project.canonicalClipMappings().firstOrNull { it.sceneKey == scene.key }?.outputDuration } ?: scene.length
     // 번호는 목록 순서(index + 1)이며 내부 key가 아니다. 원본 구간 길이와 영상에서 차지하는 길이를 구분한다.
     if (phoneCompact) {
@@ -6662,10 +6266,10 @@ private fun SceneSection(session: TrailerSession, scene: EditorScene?, source: T
         var length by remember(scene.key, scene.length) { mutableFloatStateOf(scene.length.toFloat()) }
         Text("보여 줄 사진 재생 시간: ${seconds1(length.toDouble())}", style = MaterialTheme.typography.labelMedium)
         Slider(
-            value = length.coerceIn(MIN_EDITOR_PHOTO_SCENE_SECONDS.toFloat(), MAX_EDITOR_PHOTO_SCENE_SECONDS.toFloat()),
+            value = length.coerceIn(photoDurationSliderRange(scene.length)),
             onValueChange = { length = (it * 10).roundToInt() / 10f },
             onValueChangeFinished = { model.editorTrimScene(scene.key, 0.0, length.toDouble()) },
-            valueRange = MIN_EDITOR_PHOTO_SCENE_SECONDS.toFloat()..MAX_EDITOR_PHOTO_SCENE_SECONDS.toFloat(),
+            valueRange = photoDurationSliderRange(scene.length),
             modifier = Modifier.semantics { contentDescription = "사진 클립 길이" },
         )
     } else {
@@ -6833,6 +6437,15 @@ private fun SoundMusicSection(session: TrailerSession, model: NasFinderViewModel
             }
             Switch(checked = session.autoDucking, onCheckedChange = model::editorSetAutoDucking)
         }
+        val track = session.musicTrack
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("음악 서서히 시작", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = track.fadeIn, onCheckedChange = { model.editorSetMusicFades(it, track.fadeOut) })
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("음악 서서히 끝내기", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            Switch(checked = track.fadeOut, onCheckedChange = { model.editorSetMusicFades(track.fadeIn, it) })
+        }
     }
 }
 
@@ -6870,7 +6483,7 @@ private fun UnavailableMusicCard(track: TrailerMusicTrack, session: TrailerSessi
 
 /** Export was requested with an unresolved stored music choice: resolve it, or explicitly export without it. */
 @Composable
-private fun MissingMusicExportDialog(session: TrailerSession, model: NasFinderViewModel, onStarted: () -> Unit) {
+private fun MissingMusicExportDialog(session: TrailerSession, model: NasFinderViewModel, saveToPhoneHard: Boolean, onStarted: () -> Unit) {
     val track = session.unavailableMusic ?: return
     var showPicker by remember { mutableStateOf(false) }
     AlertDialog(
@@ -6892,7 +6505,7 @@ private fun MissingMusicExportDialog(session: TrailerSession, model: NasFinderVi
         },
         confirmButton = {
             if (!session.isMusicOverlayMode) {
-                TextButton(shape = EditorButtonShape, onClick = { model.exportEditorProjectWithoutUnavailableMusic(onStarted) }) { Text("음악 없이 만들기") }
+                TextButton(shape = EditorButtonShape, onClick = { model.exportEditorProjectWithoutUnavailableMusic(saveToPhoneHard, onStarted) }) { Text("음악 없이 만들기") }
             }
         },
         dismissButton = { TextButton(shape = EditorButtonShape, onClick = model::dismissMusicExportPrompt) { Text("취소") } },
@@ -7152,164 +6765,9 @@ private fun DurationActionButton(
 
 /** 전체 길이 and 영상 클립 길이 of the plan; the remaining plan options are [PlanOptionsSection]. */
 @Composable
-private fun PlanLengthSection(session: TrailerSession, model: NasFinderViewModel) {
-    val project = session.editor ?: return
-    // Output seconds on the canonical timeline (rate/overlap applied); per-clip start..end elsewhere stays source time.
-    val totalTime = session.bodyOutputDuration
-    val recDefaults = remember(session.sources) { recommendedTrailerDefaults(session.sources) }
-
-    if (session.isMusicOverlayMode) {
-        val fullTotal = session.totalDuration
-        val hasCards = session.cardDuration > 0.0
-        TrailerSectionTitle(if (!project.autoPlan) "본편 길이" else "전체 길이")
-        val label = if (hasCards) {
-            "현재 본편 길이: ${formatAdaptiveDurationTitle(totalTime)} (시작·마지막 포함 ${formatAdaptiveDurationTitle(fullTotal)}, 총 ${session.scenes.size}개 클립)"
-        } else {
-            "현재 전체 영상 길이: ${formatAdaptiveDurationTitle(totalTime)} (총 ${session.scenes.size}개 클립)"
-        }
-        Text(label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
-        Text("뮤직비디오 모드: 원본 영상을 자르지 않고 음악에 맞춰 이어 붙입니다. '예고편' 모드로 바꾸면 전체 길이를 직접 설정할 수 있습니다.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-        HorizontalDivider()
-
-        TrailerSectionTitle("영상 클립 길이")
-        Text("뮤직비디오 모드에서는 원본 영상 클립 길이를 원본 그대로 유지합니다.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    } else {
-        // --- 전체 길이 (시작·마지막 화면 포함; 넘지 않는 예산) ---
-        val cards = session.cardDuration
-        val (minTotal, maxTotal) = if (project.autoPlan) {
-            minOf(1.0, totalTime) + cards to 7200.0 + cards
-        } else {
-            budgetBodyBounds(project, session.sources).let { (lo, hi) -> min(lo, totalTime) + cards to max(hi, totalTime) + cards }
-        }
-        val hasTotalVariation = maxTotal > minTotal + 1e-4
-
-        var localTotalPreview by remember(totalTime, cards) { mutableStateOf<Double?>(null) }
-        val displayedTotal = if (hasTotalVariation) {
-            (localTotalPreview ?: (totalTime + cards)).coerceIn(minTotal, maxTotal)
-        } else {
-            totalTime + cards
-        }
-
-        TrailerSectionTitle("전체 길이")
-        val hasCards = cards > 0.0
-        val reserved = project.budgetReserve.size
-        val sceneCount = if (reserved > 0) "장면 ${session.scenes.size}개 사용 · ${reserved}개 뺌" else "총 ${session.scenes.size}개 클립"
-        val durationLabel = if (hasCards) {
-            "${formatAdaptiveDurationTitle(displayedTotal)} (본편 ${formatAdaptiveDurationTitle(displayedTotal - cards)} + 시작·마지막, $sceneCount)"
-        } else {
-            "${formatAdaptiveDurationTitle(displayedTotal)} ($sceneCount)"
-        }
-        Text(
-            text = durationLabel,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-        )
-
-        val recommendedTotal = (recDefaults.total + cards).coerceIn(minTotal, maxTotal)
-        DurationControlRow(
-            currentValue = displayedTotal,
-            minValue = minTotal,
-            maxValue = maxTotal,
-            recommendedValue = recommendedTotal,
-            fixedChoices = listOf(180.0) to listOf(300.0),
-            onValueSelected = { model.editorSetPlanTotal(it) },
-        )
-
-        Slider(
-            value = if (hasTotalVariation) sliderValueToPosition(displayedTotal, minTotal, maxTotal) else 0f,
-            onValueChange = { pos ->
-                if (hasTotalVariation) {
-                    localTotalPreview = sliderPositionToValue(pos, minTotal, maxTotal)
-                }
-            },
-            onValueChangeFinished = {
-                localTotalPreview?.let { model.editorSetPlanTotal(it) }
-                localTotalPreview = null
-            },
-            enabled = hasTotalVariation,
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics { contentDescription = "전체 길이 슬라이더" },
-        )
-
-        if (!project.autoPlan || reserved > 0) {
-            Text(
-                "정한 전체 길이(시작·마지막 화면 포함)를 넘지 않게 장면 길이를 나눕니다. 동작은 자르지 않고, 다 안 들어가면 덜 중요한 장면을 통째로 빼며 길이를 늘리면 다시 넣습니다.",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-
-        HorizontalDivider()
-
-        // --- 영상 클립 길이 ---
-        val validVideoDurations = session.sources.filter { !it.isImage && it.hasValidDuration }.map { it.duration }
-        val manualSpan = if (!project.autoPlan) {
-            val sourcesById = session.sources.associateBy { it.id }
-            project.scenes.maxOfOrNull { scene ->
-                val src = sourcesById[scene.sourceId]
-                if (src != null && !src.isImage && src.hasValidDuration) {
-                    val safeStart = (if (scene.start.isFinite()) scene.start else 0.0).coerceIn(0.0, src.duration)
-                    src.duration - safeStart
-                } else 0.0
-            } ?: 0.0
-        } else 0.0
-        val maxVideoSpan = maxOf(validVideoDurations.maxOrNull() ?: 0.0, manualSpan)
-        val baseCeiling = if (maxVideoSpan > 0.0) maxVideoSpan else 30.0
-        val savedClip = session.clipLength.takeIf { it.isFinite() && it > 0.0 } ?: baseCeiling
-        val maxClip = maxOf(baseCeiling, savedClip)
-        val minClip = minOf(0.5, maxClip)
-        val hasClipVariation = maxClip > minClip + 1e-4
-
-        var localClipPreview by remember(session.clipLength) { mutableStateOf<Double?>(null) }
-        val displayedClip = if (hasClipVariation) {
-            (localClipPreview ?: savedClip).coerceIn(minClip, maxClip)
-        } else {
-            savedClip
-        }
-
-        TrailerSectionTitle("영상 클립 길이")
-        Text(
-            "사진은 영상 클립 길이를 기준으로 중요도에 따라 조절돼요.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        Text(
-            text = formatAdaptiveDurationTitle(displayedClip),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-        )
-
-        val recommendedClip = recDefaults.clipLength.coerceIn(minClip, maxClip)
-        DurationControlRow(
-            currentValue = displayedClip,
-            minValue = minClip,
-            maxValue = maxClip,
-            recommendedValue = recommendedClip,
-            fixedChoices = listOf(1.0, 2.0) to listOf(4.0, 6.0),
-            recommendedActive = !project.clipChoiceExplicit,
-            onRecommendedSelected = { model.editorSetPlanClipLength(recommendedClip, recommended = true) },
-            onValueSelected = { model.editorSetPlanClipLength(it) },
-        )
-
-        Slider(
-            value = if (hasClipVariation) sliderValueToPosition(displayedClip, minClip, maxClip) else 0f,
-            onValueChange = { pos ->
-                if (hasClipVariation) {
-                    localClipPreview = sliderPositionToValue(pos, minClip, maxClip)
-                }
-            },
-            onValueChangeFinished = {
-                localClipPreview?.let { model.editorSetPlanClipLength(it) }
-                localClipPreview = null
-            },
-            enabled = hasClipVariation,
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics { contentDescription = "영상 클립 길이 슬라이더" },
-        )
-    }
+private fun PlanLengthSection(session: TrailerSession, model: NasFinderViewModel, onOpenDuration: () -> Unit) {
+    DraftTotalButton(session, onOpenDuration)
+    ProjectDefaultButton(session, model)
 
     HorizontalDivider()
     TrailerSectionTitle("순서")
@@ -7329,7 +6787,7 @@ private fun PlanOptionsSection(session: TrailerSession, model: NasFinderViewMode
 
     TrailerSectionTitle("제작 방식")
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf(false to "예고편", true to "뮤직비디오").forEach { (music, title) ->
+        listOf(false to if (session.isTrailerPreview) "예고편" else "영화", true to "뮤직비디오").forEach { (music, title) ->
             TrailerChoice(title, session.isMusicOverlayMode == music, Modifier.weight(1f), enabled = !session.busy) {
                 if (session.isMusicOverlayMode != music) {
                     if (project.autoPlan) model.switchTrailerMode(music, session.sources.map { it.id }) else confirmMode = music
@@ -7367,14 +6825,14 @@ private fun PlanOptionsSection(session: TrailerSession, model: NasFinderViewMode
     if (confirmReset) AlertDialog(
         onDismissRequest = { confirmReset = false },
         title = { Text("자동 추천으로 다시 구성할까요?") },
-        text = { Text("직접 고친 클립 구성이 새 추천 구성으로 바뀝니다. 실행 취소로 되돌릴 수 있고, 원본 파일은 바뀌지 않습니다.") },
+        text = { Text("직접 고친 항목을 유지하며 자동 구간을 다시 맞춥니다. 실행 취소로 되돌릴 수 있습니다.") },
         confirmButton = { TextButton(shape = EditorButtonShape, onClick = { confirmReset = false; model.editorResetToAutoPlan() }) { Text("다시 구성") } },
         dismissButton = { TextButton(shape = EditorButtonShape, onClick = { confirmReset = false }) { Text("취소") } },
     )
     confirmMode?.let { music ->
         AlertDialog(
             onDismissRequest = { confirmMode = null },
-            title = { Text(if (music) "뮤직비디오로 바꿀까요?" else "예고편으로 바꿀까요?") },
+            title = { Text(if (music) "뮤직비디오로 바꿀까요?" else if (session.isTrailerPreview) "예고편으로 바꿀까요?" else "영화로 바꿀까요?") },
             text = { Text("직접 편집한 클립 구성이 새 방식의 추천 구성으로 바뀝니다. 실행 취소로 되돌릴 수 있습니다.") },
             confirmButton = { TextButton(shape = EditorButtonShape, onClick = { confirmMode = null; model.switchTrailerMode(music, session.sources.map { it.id }) }) { Text("바꾸기") } },
             dismissButton = { TextButton(shape = EditorButtonShape, onClick = { confirmMode = null }) { Text("취소") } },
@@ -7562,7 +7020,7 @@ private fun FinderCell(
 }
 
 @Composable
-private fun FileThumb(file: File, isVideo: Boolean) {
+internal fun FileThumb(file: File, isVideo: Boolean) {
     val bitmap by produceState<Bitmap?>(null, file) {
         value = withContext(Dispatchers.IO) {
             runCatching {

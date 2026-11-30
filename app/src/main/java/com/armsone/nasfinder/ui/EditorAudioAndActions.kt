@@ -62,7 +62,7 @@ internal fun SceneActionRow(
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Button(
             shape = EditorButtonShape,
-            enabled = !session.busy && !scene.automationProtected,
+            enabled = !session.busy,
             onClick = { model.editorRecommendScenes(setOf(scene.key)) },
         ) { Text("추천 구간", fontSize = 13.sp, maxLines = 1) }
         OutlinedButton(
@@ -72,11 +72,6 @@ internal fun SceneActionRow(
                 model.editorSplitScene(scene.key, playheadOutputSeconds(project, scene, clipPlayback))?.let { _ -> }
             },
         ) { Text("분할", fontSize = 13.sp, maxLines = 1) }
-        OutlinedButton(
-            shape = EditorButtonShape,
-            enabled = !session.busy,
-            onClick = { model.editorSetSceneProtected(setOf(scene.key), !scene.automationProtected) },
-        ) { Text(if (scene.automationProtected) "보호 중 · 해제" else "보호", fontSize = 13.sp, maxLines = 1) }
         OutlinedButton(
             shape = EditorButtonShape,
             enabled = !session.busy,

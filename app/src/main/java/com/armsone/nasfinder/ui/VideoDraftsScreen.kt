@@ -41,6 +41,16 @@ internal fun VideoDraftsScreen(
 
     BackHandler(enabled = !embedded) { onBack() }
 
+    var memoDraft by remember { mutableStateOf<TrailerDraft?>(null) }
+    var textMemo by remember { mutableStateOf("") }
+    val visibleScope = com.armsone.nasfinder.data.PrivacyMode.isActive
+    memoDraft?.takeIf { draft -> drafts.any { it.id == draft.id } }?.let { draft ->
+        AlertDialog(onDismissRequest = { memoDraft = null }, title = { Text("작품 메모") }, text = {
+            OutlinedTextField(textMemo, { textMemo = it.take(4000) }, label = { Text(draft.displayTitle) }, maxLines = 5)
+        }, confirmButton = { TextButton({
+            if (TrailerDraftStore.changeNotes(draft.id,textMemo,null,visibleScope)) { memoDraft = null; model.recheckTrailerDrafts() }
+        }) { Text("저장") } }, dismissButton = { TextButton({memoDraft=null}){Text("취소")} })
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -53,25 +63,14 @@ internal fun VideoDraftsScreen(
                     TextButton(onClick = { model.show(Screen.LocalPhotoLibrary(LocalMediaEditIntent.TRAILER)) }, modifier = Modifier.heightIn(min = 48.dp)) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("새 프로젝트")
+                        Text("새 영화")
                     }
                 },
             )
         },
         contentWindowInsets = if (embedded) WindowInsets(0) else ScaffoldDefaults.contentWindowInsets
     ) { padding ->
-        if (drafts.isEmpty()) {
-            EmptyState(
-                icon = Icons.Default.MovieFilter,
-                title = if (metadataProblem != null) "편집본 목록을 읽지 못했습니다" else "보관된 편집본이 없습니다",
-                description = "새 영상을 제작하거나 편집을 일시 정지하면 여기에 안전하게 영구 저장됩니다.",
-                modifier = Modifier.fillMaxSize().padding(padding),
-                action = metadataProblem?.let { problem ->
-                    // An unreadable list is reported as such, never as an intentionally empty library.
-                    { Text(problem, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center) }
-                },
-            )
-        } else {
+        MovieProjectGroupsHost(drafts) { visible, assign, groupTools, filtering ->
             LazyColumn(
                 Modifier
                     .fillMaxSize()
@@ -80,12 +79,18 @@ internal fun VideoDraftsScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
+                item(key = "project-groups") { groupTools() }
+                if (visible.isEmpty() && metadataProblem == null) item(key = "empty-projects") {
+                    Text(if (filtering) "아직 이 모음에 담은 작품이 없습니다. ‘모든 작품’에서 담을 수 있습니다."
+                         else "사진·영상으로 초안을 만들면 여기에서 이어서 편집할 수 있습니다.",
+                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 metadataProblem?.let { problem ->
                     item(key = "metadata-problem") {
                         Text(problem, fontSize = 12.sp, color = MaterialTheme.colorScheme.error)
                     }
                 }
-                items(drafts, key = { it.id }) { draft ->
+                items(visible, key = { it.id }) { draft ->
                     val unavailable = remember(draft, state.trailerDraftsVersion) { draft.unavailableDetails() }
                     val cover = rememberTrailerDraftCover(draft, maxPixelSize = 360)
                     val seconds = rememberTrailerDraftDuration(draft)
@@ -204,6 +209,11 @@ internal fun VideoDraftsScreen(
                                     Spacer(Modifier.width(4.dp))
                                     Text("이름 변경", maxLines = 1, softWrap = false)
                                 }
+                                TextButton(onClick = { assign(draft) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
+                                    Icon(Icons.Default.Folder, null, Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)); Text("모음에 담기")
+                                }
+                                TextButton({textMemo=draft.memo; memoDraft=draft}) { Text(if(draft.memo.isEmpty()) "메모" else "메모 수정") }
+                                TextButton({if(TrailerDraftStore.changeNotes(draft.id,null,!draft.pinned,visibleScope)) model.recheckTrailerDrafts()}) { Text(if(draft.pinned) "핀 해제" else "핀 고정") }
                                 TextButton(onClick = { model.setDraftPrivate(draft.id, !draft.isPrivate) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)) {
                                     Icon(if (draft.isPrivate) Icons.Default.Visibility else Icons.Default.VisibilityOff, null, Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))

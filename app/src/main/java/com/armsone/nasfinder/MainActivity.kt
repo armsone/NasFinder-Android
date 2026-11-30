@@ -149,6 +149,10 @@ class MainActivity : ComponentActivity() {
                     val entry = incomingIntent.value ?: return@LaunchedEffect
                     try {
                         when (ExternalEntryRouteParser.parse(entry.action, entry.dataString)) {
+                            ExternalEntryRoute.PhotoSelection -> model.show(Screen.LocalPhotoLibrary())
+                            ExternalEntryRoute.CreateMovie -> model.chooseMediaForVideo()
+                            ExternalEntryRoute.QuickMovie -> model.chooseMoviePreset(com.armsone.nasfinder.ui.MoviePresetChoice.QUICK)
+                            ExternalEntryRoute.AiShot -> model.openAiShot()
                             ExternalEntryRoute.Inbox -> model.show(Screen.Inbox)
                             ExternalEntryRoute.WebHard -> model.show(Screen.Inbox)
                             ExternalEntryRoute.WebBrowser -> model.show(Screen.WebBrowser)

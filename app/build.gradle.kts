@@ -11,9 +11,9 @@ android {
         applicationId = "com.armsone.nasfinder"
         minSdk = 26
         targetSdk = 37
-        versionCode = 454025
-        versionName = "2.41.1"
-        buildConfigField("String", "BUILD_NUMBER", "\"202611120705\"")
+        versionCode = 480998
+        versionName = "2.48.0"
+        buildConfigField("String", "BUILD_NUMBER", "\"202612010038\"")
         testInstrumentationRunner = "com.armsone.nasfinder.smoke.PhoneSmokeInstrumentation"
         vectorDrawables.useSupportLibrary = true
     }
@@ -62,6 +62,11 @@ dependencies {
     implementation("androidx.compose.material:material:1.7.6")
     implementation("androidx.compose.material:material-ripple:1.7.6")
     implementation("androidx.compose.material:material-icons-extended:1.7.6")
+    implementation("androidx.camera:camera-camera2:1.4.1")
+    implementation("androidx.camera:camera-lifecycle:1.4.1")
+    implementation("androidx.camera:camera-video:1.4.1")
+    implementation("androidx.camera:camera-view:1.4.1")
+    implementation("com.google.mlkit:pose-detection:18.0.0-beta5")
     implementation("androidx.media3:media3-exoplayer:1.11.0")
     implementation("androidx.media3:media3-ui:1.11.0")
     implementation("androidx.media3:media3-transformer:1.11.0")

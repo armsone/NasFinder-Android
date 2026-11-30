@@ -1,6 +1,9 @@
 package com.armsone.nasfinder.ui
 
-import java.io.ByteArrayInputStream
+import java.io.StringReader
+import org.w3c.dom.Document
+import org.xml.sax.InputSource
+import org.xml.sax.SAXException
 import java.io.ByteArrayOutputStream
 import javax.xml.parsers.DocumentBuilderFactory
 import org.w3c.dom.Element
@@ -89,9 +92,11 @@ internal object MotionPhotoCodec {
 
     private data class ParsedXmp(val videoLength: Int, val presentationTimestampUs: Long)
 
-    private fun parseXmp(xmp: ByteArray): ParsedXmp {
+    internal fun readXmpDocument(xmp: ByteArray): Document {
         require(xmp.size in 1..MAX_XMP_BYTES)
-        require(!xmp.toString(Charsets.UTF_8).contains("<!DOCTYPE", ignoreCase = true))
+        // Parse exactly what was checked, even when a document declares a different encoding.
+        val xml = xmp.decodeToString(throwOnInvalidSequence = true).removePrefix("\uFEFF")
+        require(!xml.contains("<!DOCTYPE", ignoreCase = true))
         val factory = DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = true
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
@@ -104,7 +109,13 @@ internal object MotionPhotoCodec {
                 setAttribute("http://javax.xml.XMLConstants/property/accessExternalSchema", "")
             }
         }
-        val document = factory.newDocumentBuilder().parse(ByteArrayInputStream(xmp))
+        val builder = factory.newDocumentBuilder()
+        builder.setEntityResolver { _, _ -> throw SAXException("External XMP reference") }
+        return builder.parse(InputSource(StringReader(xml)))
+    }
+
+    private fun parseXmp(xmp: ByteArray): ParsedXmp {
+        val document = readXmpDocument(xmp)
         val descriptions = document.getElementsByTagNameNS(RDF_NS, "Description")
         require(descriptions.length == 1)
         val description = descriptions.item(0) as Element
