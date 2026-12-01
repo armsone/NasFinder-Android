@@ -351,7 +351,7 @@ internal object LocalPhotoLibraryCalendarRepository {
     }.takeIf { it.isNotEmpty() }?.joinToString(" AND ")
 
     /** A stable window of the newest matching metadata; decoding stays in visible cells. */
-    suspend fun loadRecentMedia(context: Context, limit: Int, query: LocalLibraryQuery = LocalLibraryQuery(), day: LocalDate? = null): List<CalendarDayMedia> = withContext(Dispatchers.IO) {
+    suspend fun loadRecentMedia(context: Context, limit: Int, query: LocalLibraryQuery = LocalLibraryQuery(), day: LocalDate? = null, albumId: Long? = null): List<CalendarDayMedia> = withContext(Dispatchers.IO) {
         val result = mutableListOf<CalendarDayMedia>()
         listOf(false, true).forEach { video ->
             if (!(if (video) query.videos && canQueryVideos(context) else (query.photos || query.motionPhotos) && canQueryImages(context))) return@forEach
@@ -362,9 +362,11 @@ internal object LocalPhotoLibraryCalendarRepository {
             if (video) columns += MediaStore.Video.Media.DURATION
             val priority = if (query.captureSort) listOf(MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.DATE_MODIFIED)
                 else listOf(MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_MODIFIED)
-            priority.forEachIndexed { index, column ->
+            val sortColumns = if (day == null) priority + MediaStore.MediaColumns._ID else priority
+            sortColumns.forEachIndexed { index, column ->
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 val selection = buildList {
+                    if (albumId != null) add("${MediaStore.MediaColumns.BUCKET_ID} = ?")
                     priority.take(index).forEach { add("($it IS NULL OR $it <= 0)") }
                     add("$column > 0")
                     if (day != null) {
@@ -378,7 +380,8 @@ internal object LocalPhotoLibraryCalendarRepository {
                 }.joinToString(" AND ")
                 val args = android.os.Bundle().apply {
                     putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
-                    putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, arrayOf(column, MediaStore.MediaColumns._ID))
+                    if (albumId != null) putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(albumId.toString()))
+                    putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, if (column == MediaStore.MediaColumns._ID) arrayOf(column) else arrayOf(column, MediaStore.MediaColumns._ID))
                     putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
                     if (video || query.photos == query.motionPhotos) putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
                 }

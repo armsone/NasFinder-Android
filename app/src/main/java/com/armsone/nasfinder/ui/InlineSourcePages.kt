@@ -128,10 +128,10 @@ private fun EmbeddedGooglePicker(
     EmbeddedPhotoPicker(state = state, modifier = Modifier.fillMaxSize())
 }
 
-private data class DeviceFolder(val id: Long, val name: String, val count: Int, val cover: Uri, val coverIsVideo: Boolean)
+internal data class DeviceFolder(val id: Long, val name: String, val count: Int, val cover: Uri, val coverIsVideo: Boolean)
 private data class DeviceFolderMedia(val uri: Uri, val isVideo: Boolean)
 
-private suspend fun loadDeviceFolders(context: Context): List<DeviceFolder> = withContext(Dispatchers.IO) {
+internal suspend fun loadDeviceFolders(context: Context): List<DeviceFolder> = withContext(Dispatchers.IO) {
     class Acc(val name: String, var count: Int, val cover: Uri, val video: Boolean, val added: Long)
     val folders = linkedMapOf<Long, Acc>()
     listOf(false, true).forEach { video ->
@@ -211,7 +211,7 @@ internal fun DeviceFolderBrowserPage(
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             if (folderId != null) TextButton(onClick = { onFolderChange(null) }) { Text("상위 폴더") }
-            Text(folderName ?: "기기 폴더", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(folderName ?: "모든 앨범", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             TextButton(onClick = onLaunchDocumentPicker, enabled = enabled) { Text("다른 저장소에서 가져오기") }
         }
         val list = folders

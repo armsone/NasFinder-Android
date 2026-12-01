@@ -7073,8 +7073,12 @@ private fun PhotosFinder(
     selection: MutableMap<String, EditorAddCandidate>,
 ) {
     val context = LocalContext.current
-    val permission = remember { LocalPhotoLibraryCalendarRepository.checkPermissionState(context) }
-    var recent by remember { mutableStateOf<List<CalendarDayMedia>>(emptyList()) }
+    val permission = LocalPhotoLibraryCalendarRepository.checkPermissionState(context)
+    var album by rememberSaveable { mutableStateOf<Long?>(null) }
+    var albumMenu by remember { mutableStateOf(false) }
+    var albums by remember { mutableStateOf<List<DeviceFolder>>(emptyList()) }
+    var limit by rememberSaveable(album) { mutableStateOf(240) }
+    var recent by remember(album) { mutableStateOf<List<CalendarDayMedia>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(maxItems = 100)) { uris ->
@@ -7088,12 +7092,23 @@ private fun PhotosFinder(
             selection[candidate.originKey] = candidate
         }
     }
-    LaunchedEffect(permission) {
+    LaunchedEffect(permission, albumMenu) {
+        if (albumMenu && permission != CalendarMediaPermissionState.DENIED) {
+            try {
+                albums = loadDeviceFolders(context)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                albums = emptyList()
+            }
+        }
+    }
+    LaunchedEffect(permission, album, limit) {
         if (permission == CalendarMediaPermissionState.DENIED) return@LaunchedEffect
         loading = true
+        error = null
         try {
-            recent = LocalPhotoLibraryCalendarRepository.loadRecentMedia(context, 240, LocalLibraryQuery(ascending = false))
-                .sortedByDescending { LocalPhotoLibraryCalendarRepository.resolveEffectiveTimeMs(it) ?: 0L }
+            recent = LocalPhotoLibraryCalendarRepository.loadRecentMedia(context, limit, LocalLibraryQuery(ascending = false), albumId = album)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
@@ -7103,21 +7118,31 @@ private fun PhotosFinder(
         }
     }
     Column(Modifier.fillMaxSize()) {
-        OutlinedButton(
-            shape = EditorButtonShape,
-            onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        ) {
-            PackIcon(PackGlyph.PHOTOS, null, Modifier.size(24.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("시스템 사진 선택기에서 고르기")
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (permission != CalendarMediaPermissionState.DENIED) {
+                Box(Modifier.weight(1f)) {
+                    TextButton(shape = EditorButtonShape, onClick = { albumMenu = true }) {
+                        Text(albums.firstOrNull { it.id == album }?.name ?: "전체 사진", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(" ▾")
+                    }
+                    DropdownMenu(expanded = albumMenu, onDismissRequest = { albumMenu = false }) {
+                        DropdownMenuItem(text = { Text("전체 사진") }, onClick = { album = null; albumMenu = false })
+                        albums.forEach { folder ->
+                            DropdownMenuItem(text = { Text("${folder.name} (${folder.count})") }, onClick = { album = folder.id; albumMenu = false })
+                        }
+                    }
+                }
+            }
+            OutlinedButton(shape = EditorButtonShape, onClick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) }) {
+                Text("시스템 사진 선택기")
+            }
         }
         when {
             permission == CalendarMediaPermissionState.DENIED -> FinderEmpty("사진 접근 권한이 없어 목록을 표시할 수 없습니다. 시스템 사진 선택기를 사용해 주세요.")
-            loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+            loading && recent.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
             error != null -> FinderEmpty(error!!)
             else -> {
-                val pickedOnly = selection.values.filterIsInstance<EditorAddCandidate.LocalUri>().filter { picked -> recent.none { editorOriginLocal(it.uri.toString()) == picked.originKey } }
+                val pickedOnly = if (album != null) emptyList() else selection.values.filterIsInstance<EditorAddCandidate.LocalUri>().filter { picked -> recent.none { editorOriginLocal(it.uri.toString()) == picked.originKey } }
                 LazyVerticalGrid(GridCells.Adaptive(96.dp), contentPadding = PaddingValues(12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(pickedOnly, key = { it.originKey }) { candidate ->
                         FinderCell(candidate.name, candidate.isVideo, itemState(candidate.originKey), { toggle(candidate) }, { onUsed(candidate.originKey) }) {
@@ -7131,6 +7156,9 @@ private fun PhotosFinder(
                             val thumb by produceState<Bitmap?>(null, media.uri) { value = loadLocalLibraryThumbnail(context, media.uri) }
                             thumb?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                         }
+                    }
+                    if (recent.size >= limit) {
+                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { TextButton(onClick = { limit += 240 }, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("이전 사진·영상 더 보기") } }
                     }
                 }
             }

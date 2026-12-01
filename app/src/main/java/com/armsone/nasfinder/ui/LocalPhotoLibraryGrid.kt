@@ -92,13 +92,12 @@ internal fun LocalPhotoLibraryGrid(
     val latestSelected by rememberUpdatedState(selectedKeys)
     val latestSetSelection by rememberUpdatedState(onSetSelection)
     val latestCanonical by rememberUpdatedState(canonicalKey)
-    val latestLoadMore by rememberUpdatedState(onLoadMore)
 
     fun itemAt(point: Offset): LocalMediaItem? {
         val visible = grid.layoutInfo.visibleItemsInfo
         val hit = visible.firstOrNull { point.x >= it.offset.x && point.x < it.offset.x + it.size.width && point.y >= it.offset.y && point.y < it.offset.y + it.size.height }
             ?: visible.filter { it.key.toString().startsWith("content:") }.minByOrNull { abs(it.offset.y + it.size.height / 2f - point.y) + abs(it.offset.x + it.size.width / 2f - point.x) }
-        return latestEntries.getOrNull(hit?.index ?: -1)?.media
+        return latestEntries.firstOrNull { it.key == hit?.key }?.media
     }
     fun applyDrag(point: Offset) {
         val item = itemAt(point) ?: return
@@ -113,14 +112,14 @@ internal fun LocalPhotoLibraryGrid(
     }
     LaunchedEffect(ordered.size, loading, query) {
         if (!loading && ordered.isNotEmpty() && !initialScrollDone) {
-            grid.scrollToItem(if (query.ascending) entries.lastIndex else 0)
+            grid.scrollToItem(if (query.ascending) grid.layoutInfo.totalItemsCount.minus(1).coerceAtLeast(0) else 0)
             initialScrollDone = true
         }
     }
     LaunchedEffect(entries, pendingScrollDate) {
         val target = pendingScrollDate ?: return@LaunchedEffect
         val index = entries.indexOfFirst { it.media == null && it.day == target }
-        if (index >= 0) { grid.animateScrollToItem(index); pendingScrollDate = null }
+        if (index >= 0) { grid.animateScrollToItem(index + if (query.ascending && onLoadMore != null) 1 else 0); pendingScrollDate = null }
     }
     LaunchedEffect(grid.isScrollInProgress) {
         if (grid.isScrollInProgress) scrollButtonsVisible = true
@@ -201,6 +200,12 @@ internal fun LocalPhotoLibraryGrid(
                     }
                 },
             ) {
+                fun LazyGridScope.olderPage() {
+                    if (onLoadMore != null) item(key = "older-media", span = { GridItemSpan(maxLineSpan) }) {
+                        TextButton(onClick = onLoadMore, enabled = !loading, modifier = Modifier.fillMaxWidth()) { Text("이전 사진·영상 더 보기") }
+                    }
+                }
+                if (query.ascending) olderPage()
                 entries.forEach { entry ->
                     if (entry.media == null) item(key = entry.key, span = { GridItemSpan(maxLineSpan) }) {
                         Text(entry.day?.format(DateTimeFormatter.ofPattern("yyyy년 M월 d일 (E)", java.util.Locale.KOREAN)) ?: "날짜 정보 없음", Modifier.fillMaxWidth().padding(vertical = 10.dp), style = MaterialTheme.typography.labelLarge)
@@ -208,11 +213,12 @@ internal fun LocalPhotoLibraryGrid(
                         LocalMediaThumbnail(entry.media, canonicalKey(entry.key) in selectedKeys, onTap = { onToggle(entry.key) }, onLongPress = { onPreview(ordered, entry.media) }, selectionOrder = selectedKeys.indexOf(canonicalKey(entry.key)).takeIf { it >= 0 }?.plus(1))
                     }
                 }
+                if (!query.ascending) olderPage()
             }
             if (ordered.isEmpty() && !loading) Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) { Text("표시할 미디어가 없습니다."); TextButton(onClick = onLaunchPicker) { Text("미디어 선택") } }
             if (scrollButtonsVisible) Column(Modifier.align(Alignment.CenterEnd).background(MaterialTheme.colorScheme.surface.copy(alpha = .9f), RoundedCornerShape(12.dp))) {
                 IconButton(onClick = { scope.launch { grid.animateScrollToItem(0) } }, enabled = grid.canScrollBackward) { Icon(Icons.Default.ArrowUpward, "맨 위로") }
-                IconButton(onClick = { scope.launch { if (entries.isNotEmpty()) grid.animateScrollToItem(entries.lastIndex) } }, enabled = grid.canScrollForward) { Icon(Icons.Default.ArrowDownward, "맨 아래로") }
+                IconButton(onClick = { scope.launch { if (entries.isNotEmpty()) grid.animateScrollToItem(grid.layoutInfo.totalItemsCount.minus(1).coerceAtLeast(0)) } }, enabled = grid.canScrollForward) { Icon(Icons.Default.ArrowDownward, "맨 아래로") }
             }
         }
         // Compact action toolbar: 44dp accessible height row outside the grid so actions never float over content.

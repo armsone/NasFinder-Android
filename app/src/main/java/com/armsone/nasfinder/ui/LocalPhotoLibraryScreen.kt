@@ -262,11 +262,16 @@ internal fun LocalPhotoLibraryScreen(
     val appState by model.state.collectAsStateWithLifecycle()
     // Direct source pages (like 사진/달력): swipe or tap tabs; the basket below is shared by every page.
     val pages = remember(initialIntent, googlePhotosSource, appState.googlePhotosVisible) {
-        if (initialIntent == LocalMediaEditIntent.NONE || googlePhotosSource) listOf("photos" to "사진", "calendar" to "달력")
-        else buildList {
-            add("photos" to "사진"); add("calendar" to "달력"); add("phonehard" to "폰하드"); add("favorites" to "즐겨찾기")
-            add("network" to "NAS·네트워크"); add("files" to "파일")
-            if (appState.googlePhotosVisible) add("google" to "Google 포토")
+        buildList {
+            add("photos" to "전체 사진")
+            if (!googlePhotosSource) add("files" to "앨범")
+            add("calendar" to "달력")
+            if (!googlePhotosSource && initialIntent != LocalMediaEditIntent.NONE) {
+                add("phonehard" to "폰하드")
+                add("favorites" to "즐겨찾기")
+                add("network" to "NAS·네트워크")
+                if (appState.googlePhotosVisible) add("google" to "Google 포토")
+            }
         }
     }
     var pageKey by rememberSaveable { mutableStateOf("photos") }

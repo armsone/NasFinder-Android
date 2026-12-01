@@ -11,9 +11,9 @@ android {
         applicationId = "com.armsone.nasfinder"
         minSdk = 26
         targetSdk = 37
-        versionCode = 480998
-        versionName = "2.48.0"
-        buildConfigField("String", "BUILD_NUMBER", "\"202612010038\"")
+        versionCode = 480999
+        versionName = "2.48.1"
+        buildConfigField("String", "BUILD_NUMBER", "\"202612011542\"")
         testInstrumentationRunner = "com.armsone.nasfinder.smoke.PhoneSmokeInstrumentation"
         vectorDrawables.useSupportLibrary = true
     }
