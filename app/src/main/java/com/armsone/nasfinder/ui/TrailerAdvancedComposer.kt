@@ -600,7 +600,8 @@ internal object TrailerAdvancedComposer {
         val mappings = plan.mappings
         check(mappings.size == preparedClips.size) { "클립 타임라인 매핑 수가 일치하지 않습니다." }
 
-        val hasSecondTrack = preparedClips.size > 1
+        // A straight cut stays on one video clock. Reserve the alternating lanes for actual crossfades.
+        val hasSecondTrack = mappings.any { it.incomingOverlap > 0.0 }
         // Always audio+video: the second sequence starts with a Gap (Media3 requires forced tracks then), and silence fills in
         // for direct originals without audio like it does for prepared clips.
         val trackTypes = setOf(androidx.media3.common.C.TRACK_TYPE_AUDIO, androidx.media3.common.C.TRACK_TYPE_VIDEO)
