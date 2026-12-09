@@ -40,6 +40,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -366,6 +367,7 @@ internal fun PorcelainPhoneHome(
     recent: Pair<List<TrailerDraft>, String?>? = rememberMovieDrafts(state),
 ) {
     val light = MaterialTheme.colorScheme.background.luminance() > 0.5f
+    val showFirstNasConnection = !rememberWideShell() && state.connections.none { !it.kind.oauth }
     LazyColumn(
         modifier = modifier.fillMaxSize().background(if (light) Color(0xFFF7F6F2) else MaterialTheme.colorScheme.background),
         contentPadding = PaddingValues(PhoneOuter),
@@ -382,6 +384,9 @@ internal fun PorcelainPhoneHome(
         item(key = "home-start") {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Column(Modifier.widthIn(max = 760.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (showFirstNasConnection) {
+                        PorcelainRow("첫 NAS 연결하기", PackGlyph.ADD) { model.show(Screen.AddConnection()) }
+                    }
                     Text("영화 만들기", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold,
                         color = if (light) Color(0xFF162B2C) else MaterialTheme.colorScheme.onSurface)
                     HomeMovieModes(model)
@@ -544,6 +549,7 @@ internal fun PorcelainFinder(
     modifier: Modifier = Modifier,
     onImportFiles: (() -> Unit)? = null,
 ) {
+    val wide = rememberWideShell()
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(PhoneOuter),
@@ -597,7 +603,7 @@ internal fun PorcelainFinder(
                 contentAlignment = Alignment.Center,
             ) {
                 Box(modifier = Modifier.widthIn(max = 640.dp).fillMaxWidth()) {
-                    PorcelainSection(title = "네트워크") {
+                    PorcelainSection(title = if (wide) "네트워크" else "NAS · 클라우드") {
                         val netCells = mutableListOf<@Composable (Modifier) -> Unit>()
                         state.connections.forEach { conn ->
                             netCells.add { m ->
@@ -607,6 +613,7 @@ internal fun PorcelainFinder(
                                     model = model,
                                     onDeleteConnection = onDeleteConnection,
                                     modifier = m,
+                                    showManagementHint = !wide,
                                 )
                             }
                         }
@@ -627,9 +634,14 @@ internal fun PorcelainFinder(
                         Spacer(Modifier.height(8.dp))
                         PorcelainPanel {
                             CompactAction(
-                                title = if (netCells.isEmpty()) "첫 NAS·클라우드 연결 추가" else "연결 추가·관리",
+                                title = when {
+                                    !wide -> "NAS·클라우드 연결 추가"
+                                    netCells.isEmpty() -> "첫 NAS·클라우드 연결 추가"
+                                    else -> "연결 추가·관리"
+                                },
                                 glyph = PackGlyph.ADD,
                                 modifier = Modifier.fillMaxWidth(),
+                                leading = { pressed -> HairlineRackIcon(pressed, Modifier.size(28.dp)) },
                                 onClick = onAddNetwork,
                             )
                         }
@@ -1093,7 +1105,7 @@ private fun PorcelainFavoritesShelf(
 
 /**
  * 파일 열기 cell: 32 leading art left, gap 10, flexible text (title 14/600/19 and description 12/400/17, each up to two
- * lines), min 68 growing naturally, padding 10×10. No trailing menu button reserves width; management stays on long-press.
+ * lines), min 68 growing naturally, padding 10×10. Connection menus also have a trailing button.
  */
 @Composable
 private fun SourceCell(
@@ -1110,7 +1122,7 @@ private fun SourceCell(
     menu: (@Composable (dismiss: () -> Unit) -> Unit)? = null,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
-    // Connection/Google context menus stay on long-press (and the accessibility long-click action).
+    // Open connection menus from either the visible button or the long-press action.
     val longPress = onLongClick ?: if (menu != null) ({ menuOpen = true }) else null
     Box(modifier) {
         Row(
@@ -1176,12 +1188,13 @@ private fun ConnectionCell(
     model: NasFinderViewModel,
     onDeleteConnection: (RemoteConnection) -> Unit,
     modifier: Modifier,
+    showManagementHint: Boolean = false,
 ) {
     val preferred = state.preferredId == connection.id
     // Board short description; the real address stays in the connection's management (long-press) menu and editor.
     SourceCell(
         title = connection.name,
-        detail = "저장된 연결",
+        detail = if (showManagementHint) "⋮ 버튼으로 연결 관리" else "저장된 연결",
         glyph = connectionGlyph(connection.kind),
         modifier = modifier,
         description = "${connection.name}, 저장된 연결, ${connection.host.takeIf { it.isNotBlank() } ?: connection.kind.title}",
@@ -1316,17 +1329,89 @@ private fun PorcelainFileOpen(
 
 /** Thin action cell: 24 art + gap 8 + 14/500 title (two lines if needed) + chevron, minHeight 44. */
 @Composable
-private fun CompactAction(title: String, glyph: PackGlyph, modifier: Modifier, description: String? = null, onClick: () -> Unit) {
+private fun CompactAction(
+    title: String,
+    glyph: PackGlyph,
+    modifier: Modifier,
+    description: String? = null,
+    leading: (@Composable (pressed: Boolean) -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    // leading 이 있을 때만 press 상태를 관찰한다. 클릭 소비는 그대로 clickable 이 담당한다.
+    val pressSource = remember { MutableInteractionSource() }
+    val pressState = pressSource.collectIsPressedAsState()
+    val pressed = leading != null && pressState.value
     Row(
         modifier.heightIn(min = 44.dp)
             .then(if (description != null) Modifier.semantics { contentDescription = description } else Modifier)
-            .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 10.dp, vertical = 6.dp),
+            .clickable(interactionSource = pressSource, indication = LocalIndication.current, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        PackIcon(glyph, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
+        if (leading != null) leading(pressed) else PackIcon(glyph, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurface)
         Text(title, Modifier.weight(1f), style = HomeType.Compact, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
         Icon(Icons.Default.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * Hairline 등각 보관 선반 (native Compose line drawing, no labels). 누름 중에만 살짝 줄어드는 scale 로 반응하며,
+ * 시스템 애니메이션 끔(ANIMATOR_DURATION_SCALE=0) 상태에서는 정적으로 둔다. 터치는 부모 clickable 이 그대로 받는다.
+ */
+@Composable
+private fun HairlineRackIcon(pressed: Boolean, modifier: Modifier) {
+    val context = LocalContext.current
+    val reduceMotion = remember(context) {
+        android.provider.Settings.Global.getFloat(context.contentResolver, android.provider.Settings.Global.ANIMATOR_DURATION_SCALE, 1f) == 0f
+    }
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (pressed && !reduceMotion) 0.92f else 1f,
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 120),
+        label = "hairlineRackScale",
+    )
+    val ink = MaterialTheme.colorScheme.onSurface
+    val fill = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+    androidx.compose.foundation.Canvas(
+        modifier.graphicsLayer { scaleX = scale; scaleY = scale },
+    ) {
+        // 단위 좌표(0..1) 등각 선반: 정면 꼭짓점 F, 좌/우 하단 L/R, 뒤 B, 윗면 Ft/Lt/Rt/Bt.
+        val s = size.width
+        fun p(x: Float, y: Float) = Offset(x * s, y * s)
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+            width = 1.6.dp.toPx(),
+            cap = androidx.compose.ui.graphics.StrokeCap.Round,
+            join = androidx.compose.ui.graphics.StrokeJoin.Round,
+        )
+        val silhouette = androidx.compose.ui.graphics.Path().apply {
+            moveTo(p(0.16f, 0.74f).x, p(0.16f, 0.74f).y)
+            lineTo(p(0.50f, 0.94f).x, p(0.50f, 0.94f).y)
+            lineTo(p(0.84f, 0.74f).x, p(0.84f, 0.74f).y)
+            lineTo(p(0.84f, 0.24f).x, p(0.84f, 0.24f).y)
+            lineTo(p(0.50f, 0.04f).x, p(0.50f, 0.04f).y)
+            lineTo(p(0.16f, 0.24f).x, p(0.16f, 0.24f).y)
+            close()
+        }
+        drawPath(silhouette, fill)
+        drawPath(silhouette, ink, style = stroke)
+        // 정면 모서리와 윗면 앞 모서리
+        drawLine(ink, p(0.50f, 0.94f), p(0.50f, 0.44f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(ink, p(0.50f, 0.44f), p(0.16f, 0.24f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        drawLine(ink, p(0.50f, 0.44f), p(0.84f, 0.24f), strokeWidth = stroke.width, cap = StrokeCap.Round)
+        // 선반 두 줄 (좌/우 면을 같은 높이로 가로지름)
+        for (k in listOf(0.33f, 0.66f)) {
+            drawLine(ink, p(0.16f, 0.74f - 0.5f * k), p(0.50f, 0.94f - 0.5f * k), strokeWidth = stroke.width * 0.8f, cap = StrokeCap.Round)
+            drawLine(ink, p(0.50f, 0.94f - 0.5f * k), p(0.84f, 0.74f - 0.5f * k), strokeWidth = stroke.width * 0.8f, cap = StrokeCap.Round)
+        }
+        // 우측 면 칸별 손잡이 (면을 따라 평행한 짧은 선)
+        for (k in listOf(0.165f, 0.495f, 0.83f)) {
+            drawLine(
+                ink,
+                p(0.50f + 0.34f * 0.62f, 0.94f - 0.2f * 0.62f - 0.5f * k),
+                p(0.50f + 0.34f * 0.74f, 0.94f - 0.2f * 0.74f - 0.5f * k),
+                strokeWidth = stroke.width, cap = StrokeCap.Round,
+            )
+        }
     }
 }
 
@@ -1617,13 +1702,18 @@ private fun CreateDraftRow(draft: TrailerDraft, modifier: Modifier = Modifier, o
                 }
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(draft.displayTitle, style = HomeType.Source, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(draft.listTitle(), style = HomeType.Source, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(
                     "${if (draft.isMusicOverlayMode) "뮤직비디오" else "영화 초안"} · ${draft.sources.size}개 미디어",
                     style = HomeType.Description,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "수정 ${draftEditedAt(draft.timestamp)}",
+                    style = HomeType.Tertiary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Icon(Icons.Default.ChevronRight, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)

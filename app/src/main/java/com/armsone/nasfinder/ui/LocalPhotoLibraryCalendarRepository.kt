@@ -381,8 +381,10 @@ internal object LocalPhotoLibraryCalendarRepository {
                 val args = android.os.Bundle().apply {
                     putString(ContentResolver.QUERY_ARG_SQL_SELECTION, selection)
                     if (albumId != null) putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, arrayOf(albumId.toString()))
-                    putStringArray(ContentResolver.QUERY_ARG_SORT_COLUMNS, if (column == MediaStore.MediaColumns._ID) arrayOf(column) else arrayOf(column, MediaStore.MediaColumns._ID))
-                    putInt(ContentResolver.QUERY_ARG_SORT_DIRECTION, ContentResolver.QUERY_SORT_DIRECTION_DESCENDING)
+                    // Each column needs its own DESC before the provider limits this page.
+                    val sortOrder = if (column == MediaStore.MediaColumns._ID) "$column DESC"
+                        else "$column DESC, ${MediaStore.MediaColumns._ID} DESC"
+                    putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, sortOrder)
                     if (video || query.photos == query.motionPhotos) putInt(ContentResolver.QUERY_ARG_LIMIT, limit)
                 }
                 try {

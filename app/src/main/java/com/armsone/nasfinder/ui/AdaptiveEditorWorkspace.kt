@@ -3121,6 +3121,15 @@ private fun ProjectTimeline(
     val activeSlot = clipPlayback.card?.takeIf { clipPlayback.sceneKey == selectedKey }
     val activeSegmentIndex = if (activeSlot != null) segments.indexOfFirst { it.slot == activeSlot }
     else segments.indexOfFirst { it.scene?.key == scenes[selectedIndex].key }
+    val projectScenes = session.editor?.scenes
+    val selectedNumber = remember(projectScenes, selectedKey) {
+        projectScenes?.indexOfFirst { it.key == selectedKey }?.takeIf { it >= 0 }?.plus(1)
+    }
+    val selectionLabel = when (activeSlot) {
+        TitleSlot.INTRO -> "시작 화면"
+        TitleSlot.OUTRO -> "마지막 화면"
+        null -> selectedNumber?.let { "${it}번 클립" }
+    }
     val shownSeconds = timelineSecondsAt(segments, scenes[selectedIndex].key, clipPlayback)
     val playingAll = clipPlayback.playing && clipPlayback.continuous
     val sourcesById = remember(session.sources) { session.sources.associateBy { it.id } }
@@ -3156,6 +3165,10 @@ private fun ProjectTimeline(
                     color = Color.White,
                     maxLines = 1,
                 )
+            }
+            if (compactPhone && selectionLabel != null) {
+                Spacer(Modifier.width(6.dp))
+                Text(selectionLabel, style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1)
             }
             Spacer(Modifier.weight(1f))
             if (compactPhone && onUndo != null && onRedo != null) {
@@ -3237,7 +3250,7 @@ private fun ProjectTimeline(
                     stateDescription = when (activeSlot) {
                         TitleSlot.INTRO -> "${seconds1(shownSeconds)} / ${seconds1(totalSeconds)}, 시작 화면"
                         TitleSlot.OUTRO -> "${seconds1(shownSeconds)} / ${seconds1(totalSeconds)}, 마지막 화면"
-                        null -> "${seconds1(shownSeconds)} / ${seconds1(totalSeconds)}, ${selectedIndex + 1}번째 클립"
+                        null -> listOfNotNull("${seconds1(shownSeconds)} / ${seconds1(totalSeconds)}", selectionLabel).joinToString(", ")
                     }
                     customActions = listOf(
                         CustomAccessibilityAction("이전 클립") { seekToScene(selectedIndex - 1); true },
@@ -3247,6 +3260,23 @@ private fun ProjectTimeline(
         ) {
             TimelineFilmstrip(session, segments, sourcesById, widthPx, activeSegmentIndex)
             if (widthPx > 0) {
+                val segment = segments.getOrNull(activeSegmentIndex)
+                if (compactPhone && selectedNumber != null && segment != null && activeSlot == null && segment.scene?.key == selectedKey) {
+                    val density = LocalDensity.current
+                    val start = with(density) { (segment.startSec / totalSeconds * widthPx).toFloat().toDp() }
+                    val width = with(density) { (segment.lengthSec / totalSeconds * widthPx).toFloat().toDp() }
+                    val badgeWidth = with(density) { (selectedNumber.toString().length * 8).sp.toDp() } + 8.dp
+                    if (width >= badgeWidth + 4.dp) {
+                        Text(
+                            selectedNumber.toString(),
+                            modifier = Modifier.align(Alignment.CenterStart).offset(x = start + (width - badgeWidth) / 2)
+                                .width(badgeWidth).background(Color.Black.copy(alpha = .8f), RoundedCornerShape(4.dp))
+                                .clearAndSetSemantics { },
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            style = MaterialTheme.typography.labelSmall, color = Color.White, maxLines = 1,
+                        )
+                    }
+                }
                 val playheadDp = with(LocalDensity.current) { ((shownSeconds / totalSeconds).toFloat().coerceIn(0f, 1f) * widthPx).toDp() }
                 Box(
                     Modifier.offset(x = (playheadDp - 1.dp).coerceAtLeast(0.dp)).width(2.dp).fillMaxHeight().background(Color.White)

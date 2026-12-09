@@ -23,6 +23,36 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+// Keep the saved name intact for rename and export; bring its existing copy marker to the front in lists.
+internal fun TrailerDraft.listTitle(): String {
+    val title = displayTitle
+    for (marker in listOf("추천 재선정 사본", "사본")) {
+        val suffix = " ($marker)"
+        if (title.endsWith(suffix)) return "$marker · ${title.removeSuffix(suffix)}"
+    }
+    return title
+}
+
+private val draftTimeFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.KOREAN)
+private val draftDateTimeFormat = DateTimeFormatter.ofPattern("MM/dd(EEE) HH:mm", Locale.KOREAN)
+
+internal fun draftEditedAt(timestamp: Long): String {
+    val zone = ZoneId.systemDefault()
+    val edited = Instant.ofEpochMilli(timestamp).atZone(zone)
+    val today = LocalDate.now(zone)
+    return when (edited.toLocalDate()) {
+        today -> edited.format(draftTimeFormat)
+        today.plusDays(1) -> "내일 ${edited.format(draftTimeFormat)}"
+        today.plusDays(2) -> "모레 ${edited.format(draftTimeFormat)}"
+        else -> edited.format(draftDateTimeFormat)
+    }
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -95,13 +125,6 @@ internal fun VideoDraftsScreen(
                     val cover = rememberTrailerDraftCover(draft, maxPixelSize = 360)
                     val seconds = rememberTrailerDraftDuration(draft)
                     val modeTitle = if (draft.isMusicOverlayMode) "뮤직비디오" else "예고편"
-                    val lastEdited = remember(draft.timestamp) {
-                        android.text.format.DateUtils.getRelativeTimeSpanString(
-                            draft.timestamp, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
-                            android.text.format.DateUtils.FORMAT_ABBREV_RELATIVE,
-                        ).toString()
-                    }
-
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
@@ -138,7 +161,7 @@ internal fun VideoDraftsScreen(
 
                                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        draft.displayTitle,
+                                        draft.listTitle(),
                                         fontSize = 15.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
@@ -153,7 +176,7 @@ internal fun VideoDraftsScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        "수정 $lastEdited",
+                                        "수정 ${draftEditedAt(draft.timestamp)}",
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
