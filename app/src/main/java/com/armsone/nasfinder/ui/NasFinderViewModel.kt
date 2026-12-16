@@ -2070,12 +2070,13 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
         runCatching {
             val normalized = OAuthSecurityPolicy.requireValidClientId(clientId)
             repository.oauthClients.setClientId(provider, normalized)
+            val isNewConnection = _state.value.connections.none { it.id == connection.id }
             val connections = _state.value.connections.toMutableList().also { values ->
                 val index = values.indexOfFirst { it.id == connection.id }
                 if (index >= 0) values[index] = connection else values += connection
             }
             repository.save(connections)
-            val authorizationUrl = OAuthCoordinator(application).begin(provider, connection.id)
+            val authorizationUrl = OAuthCoordinator(application).begin(provider, connection.id, isNewConnection = isNewConnection)
                 ?: error("OAuth 로그인을 시작할 설정이 없습니다.")
             application.startActivity(
                 Intent(Intent.ACTION_VIEW, Uri.parse(authorizationUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -2113,6 +2114,8 @@ class NasFinderViewModel(private val application: NasFinderApplication) : ViewMo
     }
 
     fun deleteOAuthToken(connection: RemoteConnection) {
+        // 토큰을 지워도 Dropbox 계정 묶음은 남겨, 다시 로그인할 때 다른 계정이 같은 연결을 덮어쓰지 못하게 한다.
+        repository.oauthTokens.read(connection.id)?.accountId?.let { runCatching { repository.dropboxBindings.bind(connection.id, it) } }
         val deleted = repository.oauthTokens.delete(connection.id)
         _state.update {
             it.copy(

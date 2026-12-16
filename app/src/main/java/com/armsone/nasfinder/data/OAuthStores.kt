@@ -26,6 +26,34 @@ class OAuthClientConfigurationStore(context: Context) {
     fun isAutomaticOAuthEnabled(provider: CloudOAuthProvider): Boolean = clientId(provider) != null
 }
 
+/**
+ * Dropbox 연결 ID가 어느 account_id에 묶였는지와, 아직 로그인한 적 없는 신규 연결인지를 토큰과 별개로 보관한다.
+ * 토큰이 삭제·소실돼도 남아, 같은 연결 ID에 다른 계정이 덮어쓰는 것을 막는다. 연결을 삭제할 때만 지운다.
+ */
+class DropboxAccountBindingStore(context: Context) {
+    private val preferences = context.getSharedPreferences("oauth.dropbox.binding.v1", Context.MODE_PRIVATE)
+
+    fun boundAccountId(connectionId: String): String? = preferences.getString("bound.$connectionId", null)?.takeIf { it.isNotBlank() }
+
+    fun bind(connectionId: String, accountId: String) {
+        require(connectionId.isNotBlank() && accountId.isNotBlank())
+        if (!preferences.edit().putString("bound.$connectionId", accountId).remove("fresh.$connectionId").commit()) {
+            throw IOException("Dropbox 계정 정보를 저장하지 못했습니다.")
+        }
+    }
+
+    /** 신규 연결의 최초 로그인 시도 표시. 취소 후 재시도해도 유지된다. */
+    fun markFirstLogin(connectionId: String) {
+        if (boundAccountId(connectionId) == null) preferences.edit().putBoolean("fresh.$connectionId", true).commit()
+    }
+
+    fun isFirstLogin(connectionId: String): Boolean = preferences.getBoolean("fresh.$connectionId", false)
+
+    fun clear(connectionId: String) {
+        preferences.edit().remove("bound.$connectionId").remove("fresh.$connectionId").commit()
+    }
+}
+
 class OAuthSessionStore(context: Context) {
     private val vault = CredentialVault(context)
 
@@ -183,6 +211,7 @@ class OAuthTokenStore(context: Context) {
         .put("refreshToken", refreshToken)
         .put("expiresAtMillis", expiresAtMillis)
         .put("scope", scope)
+        .put("accountId", accountId)
 
     private fun JSONObject.toTokenSet() = OAuthTokenSet(
         provider = CloudOAuthProvider.valueOf(getString("provider")),
@@ -190,6 +219,7 @@ class OAuthTokenStore(context: Context) {
         refreshToken = optString("refreshToken").takeIf { it.isNotBlank() && it != "null" },
         expiresAtMillis = getLong("expiresAtMillis"),
         scope = optString("scope").takeIf { it.isNotBlank() && it != "null" },
+        accountId = optString("accountId").takeIf { it.isNotBlank() && it != "null" },
     )
 
     private fun tokenKey(connectionId: String) = "oauth.tokens.$connectionId"

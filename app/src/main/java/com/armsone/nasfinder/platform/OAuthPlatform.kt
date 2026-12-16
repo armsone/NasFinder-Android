@@ -125,6 +125,9 @@ class OAuthTokenEndpointClient(
                 refreshToken = refreshToken,
                 expiresAtMillis = nowMillis + expiresIn * 1_000L,
                 scope = json.optString("scope").takeIf(String::isNotBlank),
+                accountId = if (provider == CloudOAuthProvider.DROPBOX) {
+                    json.optString("account_id").takeIf { it.isNotBlank() && it.length <= 256 }
+                } else null,
             )
         }
     }
@@ -147,14 +150,30 @@ class OAuthCoordinator(context: Context) {
     private val clients = OAuthClientConfigurationStore(appContext)
     private val sessions = OAuthSessionStore(appContext)
     private val tokens = OAuthTokenStore(appContext)
+    private val bindings = com.armsone.nasfinder.data.DropboxAccountBindingStore(appContext)
     private val endpointClient = OAuthTokenEndpointClient()
 
     /** Returns null when the user has not configured a public client ID. */
-    fun begin(provider: CloudOAuthProvider, connectionId: String, nowMillis: Long = System.currentTimeMillis()): String? {
+    fun begin(
+        provider: CloudOAuthProvider,
+        connectionId: String,
+        nowMillis: Long = System.currentTimeMillis(),
+        isNewConnection: Boolean = false,
+    ): String? {
         if (connections.loadAll().none { it.id == connectionId && it.kind == provider.connectionKind }) return null
+        if (provider == CloudOAuthProvider.DROPBOX && isNewConnection) bindings.markFirstLogin(connectionId)
         val clientId = clients.clientId(provider) ?: return null
         val (state, session) = sessions.create(provider, connectionId, clientId, nowMillis)
         return OAuthSecurityPolicy.authorizationUrl(provider, clientId, state, session.codeVerifier)
+    }
+
+    /** account_id 없이 저장된 옛 연결: 아직 쓸 수 있는 기존 토큰으로 조회하고, 실패하면 null(=덮어쓰기 차단). */
+    private suspend fun legacyDropboxAccountId(connectionId: String, previous: OAuthTokenSet, nowMillis: Long): String? {
+        val token = previous.usableAccessToken(nowMillis) ?: return null
+        val connection = connections.loadAll().firstOrNull { it.id == connectionId } ?: return null
+        return runCatching {
+            com.armsone.nasfinder.network.CloudDriveFileService(connection, token).use { it.dropboxAccountId() }
+        }.getOrNull()
     }
 
     suspend fun completeCallback(rawUri: String, nowMillis: Long = System.currentTimeMillis()): OAuthTokenSet {
@@ -176,7 +195,25 @@ class OAuthCoordinator(context: Context) {
             codeVerifier = session.codeVerifier,
             nowMillis = nowMillis,
         )
+        // 같은 연결 ID에 다른 Dropbox 계정을 덮어쓰면 즐겨찾기·캐시·썸네일이 섞이므로 저장 전에 막는다.
+        // account_id를 확보하지 못했거나 이전 계정을 확인하지 못하면 기존 연결을 덮어쓰지 않는다.
+        if (session.provider == CloudOAuthProvider.DROPBOX) {
+            if (tokenSet.accountId.isNullOrBlank()) {
+                throw IOException("Dropbox 계정 ID를 확인하지 못했습니다. 기존 연결은 유지됩니다. 새 연결로 추가해 주세요.")
+            }
+            val previous = tokens.read(session.connectionId)
+            val bound = bindings.boundAccountId(session.connectionId)
+            val previousId = previous?.accountId
+                ?: if (previous != null && bound == null) legacyDropboxAccountId(session.connectionId, previous, nowMillis) else null
+            if (OAuthSecurityPolicy.blocksDropboxReauthorization(
+                    previousId, bound, previous != null, bindings.isFirstLogin(session.connectionId), tokenSet.accountId,
+                )
+            ) {
+                throw IOException("기존 연결과 같은 Dropbox 계정임을 확인하지 못했습니다. 기존 연결은 유지됩니다. 새 연결로 추가해 주세요.")
+            }
+        }
         tokens.save(session.connectionId, tokenSet)
+        if (session.provider == CloudOAuthProvider.DROPBOX) tokenSet.accountId?.let { bindings.bind(session.connectionId, it) }
         return tokenSet
     }
 }
@@ -256,11 +293,11 @@ class OAuthAccessTokenProvider(context: Context) : CloudAccessTokenSource {
                     } catch (_: IllegalArgumentException) {
                         throw loginRequired()
                     }
-                    val merged = if (refreshed.scope == null && current.scope != null) {
+                    val merged = (if (refreshed.scope == null && current.scope != null) {
                         refreshed.copy(scope = current.scope)
                     } else {
                         refreshed
-                    }
+                    }).let { if (it.accountId == null && current.accountId != null) it.copy(accountId = current.accountId) else it }
                     if (clients.clientId(provider) != clientId) throw loginRequired()
                     merged.accessToken.takeIf { tokens.saveIfUnchanged(connectionId, current, merged) }
                 }

@@ -76,6 +76,14 @@ class CloudDriveFileService(
             ?: throw IOException("계정 정보 확인 필요")
     }
 
+    suspend fun dropboxAccountId(): String = withContext(Dispatchers.IO) {
+        require(connection.kind == ConnectionKind.DROPBOX)
+        executeJson(authorized(Request.Builder()
+            .url("https://api.dropboxapi.com/2/users/get_current_account")
+            .post(ByteArray(0).toRequestBody(null))).build())
+            .optString("account_id").trim().takeIf(String::isNotBlank) ?: throw IOException("계정 정보 확인 필요")
+    }
+
     override suspend fun testConnection() {
         list(connection.normalizedRootPath)
     }

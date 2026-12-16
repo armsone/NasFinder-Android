@@ -77,6 +77,28 @@ class OAuthSecurityPolicyTest {
         assertTrue(expired.isEmpty())
     }
 
+    @Test fun `same email but different Dropbox account ids are separated`() {
+        // 이메일은 모델에 없고 account_id만 비교한다. 두 가짜 계정이 같은 이메일이어도 id가 다르면 다른 계정이다.
+        assertTrue(OAuthSecurityPolicy.isDifferentAccount("dbid:fake-1", "dbid:fake-2"))
+        assertFalse(OAuthSecurityPolicy.isDifferentAccount("dbid:fake-1", "dbid:fake-1"))
+        assertTrue(OAuthSecurityPolicy.isDifferentAccount(null, "dbid:fake-2"))
+        assertTrue(OAuthSecurityPolicy.isDifferentAccount("dbid:fake-1", null))
+    }
+
+    @Test fun `lost token reauthorization is blocked for existing connection but not first login`() {
+        val f = OAuthSecurityPolicy::blocksDropboxReauthorization
+        // 토큰 완전 소실, 묶음 기록 없음: 기존 연결은 차단, 신규 최초 로그인은 허용
+        assertTrue(f(null, null, false, false, "dbid:fake-2"))
+        assertFalse(f(null, null, false, true, "dbid:fake-1"))
+        // 토큰 소실 후 묶음 기록: 다른 계정 차단, 같은 계정 허용
+        assertTrue(f(null, "dbid:fake-1", false, false, "dbid:fake-2"))
+        assertFalse(f(null, "dbid:fake-1", false, false, "dbid:fake-1"))
+        // 새 account_id 누락은 항상 차단, 이전 토큰만 있고 ID를 모르면 차단
+        assertTrue(f(null, null, false, true, null))
+        assertTrue(f(null, null, true, false, "dbid:fake-1"))
+        assertFalse(f("dbid:fake-1", null, true, false, "dbid:fake-1"))
+    }
+
     @Test fun `access token expires early enough to refresh`() {
         val tokens = OAuthTokenSet(CloudOAuthProvider.GOOGLE_DRIVE, "access", "refresh", 100_000)
         assertEquals("access", tokens.usableAccessToken(1_000))

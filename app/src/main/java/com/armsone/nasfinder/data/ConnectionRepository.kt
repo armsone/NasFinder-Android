@@ -21,6 +21,7 @@ class ConnectionRepository(context: Context) {
     val credentials = CredentialVault(context)
     val oauthClients = OAuthClientConfigurationStore(context)
     val oauthTokens = OAuthTokenStore(context)
+    val dropboxBindings = DropboxAccountBindingStore(context)
 
     /** 비공개를 포함한 전체 저장 연결. 정리·id 조회·저장은 항상 이 전체를 기준으로 한다. */
     fun loadAll(): List<RemoteConnection> = runCatching { readStored() }.getOrElse { emptyList() }.also { all ->
@@ -73,6 +74,7 @@ class ConnectionRepository(context: Context) {
         val retainedIds = connections.mapTo(mutableSetOf(), RemoteConnection::id)
         previous.asSequence().map(RemoteConnection::id).filterNot(retainedIds::contains).forEach { removedId ->
             oauthTokens.delete(removedId)
+            dropboxBindings.clear(removedId)
             SuperThumbnailSessionStore(appContext.filesDir.resolve("super-thumbnail/session-v2.json"))
                 .clearConnection(removedId)
             browserPreferences.edit()

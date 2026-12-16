@@ -57,6 +57,8 @@ data class OAuthTokenSet(
     val refreshToken: String?,
     val expiresAtMillis: Long,
     val scope: String? = null,
+    /** Dropbox account_id. 이메일은 표시 전용이며 계정 구분에는 이 값만 쓴다. */
+    val accountId: String? = null,
 ) {
     fun usableAccessToken(nowMillis: Long, refreshSkewMillis: Long = 60_000L): String? =
         accessToken.takeIf { it.isNotBlank() && nowMillis < expiresAtMillis - refreshSkewMillis }
@@ -65,6 +67,26 @@ data class OAuthTokenSet(
 data class OAuthCallback(val state: String, val code: String? = null, val error: String? = null)
 
 object OAuthSecurityPolicy {
+    /** 두 쪽 account_id가 모두 있고 일치할 때만 같은 계정이다. 누락·불일치는 모두 다른 계정(차단)으로 본다. */
+    fun isDifferentAccount(oldAccountId: String?, newAccountId: String?): Boolean =
+        oldAccountId.isNullOrBlank() || newAccountId.isNullOrBlank() || oldAccountId != newAccountId
+
+    /**
+     * 같은 연결 ID에 다시 로그인할 때 저장을 막아야 하는지. 이전 계정을 알면(토큰 또는 묶음 기록) 일치할 때만 허용한다.
+     * 이전 계정 흔적이 전혀 없으면 신규 연결의 최초 로그인일 때만 허용하고, 기존 연결이면 막는다.
+     */
+    fun blocksDropboxReauthorization(
+        previousAccountId: String?,
+        boundAccountId: String?,
+        hadPreviousToken: Boolean,
+        isFirstLogin: Boolean,
+        newAccountId: String?,
+    ): Boolean {
+        if (newAccountId.isNullOrBlank()) return true
+        val known = previousAccountId?.takeIf { it.isNotBlank() } ?: boundAccountId?.takeIf { it.isNotBlank() }
+        return if (known != null || hadPreviousToken) isDifferentAccount(known, newAccountId) else !isFirstLogin
+    }
+
     const val REDIRECT_URI = "nasfinder-oauth://callback/v1"
     const val SESSION_TTL_MILLIS = 10L * 60L * 1_000L
     private val safeBase64Url = Regex("^[A-Za-z0-9_-]+$")
