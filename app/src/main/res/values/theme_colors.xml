@@ -1,0 +1,5 @@
+<resources>
+    <!-- 첫 Compose 화면 전의 시작 창도 기기 OS 모드를 따른다. -->
+    <color name="window_background">#F7EFE3</color>
+    <bool name="light_system_bars">true</bool>
+</resources>

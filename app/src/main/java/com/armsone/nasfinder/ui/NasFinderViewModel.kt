@@ -100,7 +100,7 @@ data class AppState(
     val mediaTransferActive: Boolean = false,
     val mediaTransferFailure: Boolean = false,
     val mediaTransferOriginPrivate: Boolean = false,
-    val theme: AppTheme = AppTheme.SYSTEM,
+    val theme: AppTheme = AppTheme.AUTOMATIC,
     val iconPack: InterfaceIconPack = InterfaceIconPack.REALISTIC,
     val launcherIcon: LauncherIconVariant = LauncherIconVariant.DEFAULT,
     val pendingLauncherIcon: LauncherIconVariant? = null,

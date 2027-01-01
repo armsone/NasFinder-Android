@@ -2677,7 +2677,7 @@ internal fun rememberTrailerDraftDuration(draft: TrailerDraft): Double {
 }
 
 
-/** Flat theme page colour; the six themes carry no background art. */
+/** Flat theme page colour; the selectable themes carry no background art. */
 private fun skyBrush(theme: AppTheme): Brush = SolidColor(paletteFor(theme).background)
 
 /**
@@ -2740,7 +2740,7 @@ internal fun MainAppHeader(state: AppState, model: NasFinderViewModel) {
         title = { if (!rememberWideShell()) MainAppBrand(state) },
         actions = {
             Box {
-                val themeCycle = listOf(AppTheme.LIGHT, AppTheme.FRIDAY, AppTheme.JARVIS, AppTheme.ULTRON)
+                val themeCycle = listOf(AppTheme.LIGHT, AppTheme.NIGHT, AppTheme.ULTRON)
                 val currentThemeIndex = themeCycle.indexOf(state.theme)
                 val nextCycleTheme = if (currentThemeIndex < 0) {
                     themeCycle.first()
@@ -2770,7 +2770,7 @@ internal fun MainAppHeader(state: AppState, model: NasFinderViewModel) {
                 ) {
                     ThemePackIcon(
                         theme = state.theme,
-                        contentDescription = "테마",
+                        contentDescription = "병기스타일 테마: ${state.theme.title}, 누르면 ${nextCycleTheme.title}, 길게 누르면 목록",
                         modifier = Modifier.size(20.dp),
                         tint = themePalette().accent
                     )
@@ -2790,6 +2790,10 @@ internal fun MainAppHeader(state: AppState, model: NasFinderViewModel) {
                                     tint = themePalette().accent
                                 )
                             },
+                            trailingIcon = if (state.theme == theme) {
+                                { Icon(Icons.Default.CheckCircle, "선택됨", Modifier.size(16.dp), tint = themePalette().accent) }
+                            } else null,
+                            modifier = Modifier.semantics { selected = state.theme == theme },
                             onClick = {
                                 model.setTheme(theme)
                                 themeMenuExpanded = false
@@ -10026,7 +10030,7 @@ private fun SettingsScreen(state: AppState, model: NasFinderViewModel, automatic
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     SectionTitle("화면·테마", Icons.Default.Palette)
-                        val columns = 3
+                        val columns = AppTheme.entries.size
                         Surface(shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface.copy(alpha = .94f), contentColor = MaterialTheme.colorScheme.onSurface) {
                             Column(Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 AppTheme.entries.chunked(columns).forEach { row ->
@@ -10241,11 +10245,10 @@ private fun themeTitle(theme: AppTheme) = theme.title
 @Composable
 private fun ThemePackIcon(theme: AppTheme, contentDescription: String?, modifier: Modifier = Modifier, tint: Color = Color.Unspecified) {
     val glyph = when (theme) {
+        AppTheme.AUTOMATIC -> PackGlyph.THEME_HALF
         AppTheme.LIGHT -> PackGlyph.DISPLAY_LIGHT
-        AppTheme.BKSTYLE -> PackGlyph.THEME_HALF
         AppTheme.NIGHT -> PackGlyph.DISPLAY_DARK
-        AppTheme.FRIDAY -> PackGlyph.THEME_HEXAGON
-        AppTheme.JARVIS, AppTheme.ULTRON -> null // Named colour themes retain their identity marks.
+        AppTheme.ULTRON -> null // Named colour themes retain their identity marks.
     }
     CompositionLocalProvider(LocalThemePalette provides paletteFor(theme)) {
         val ink = if (LocalInterfaceIconPack.current == InterfaceIconPack.SIMPLE) {
@@ -10255,16 +10258,6 @@ private fun ThemePackIcon(theme: AppTheme, contentDescription: String?, modifier
     }
 }
 
-private class ThemeChooserBadge(val fill: Color, val glyph: Color)
-
-private fun themeChooserBadge(theme: AppTheme) = when (theme) {
-    AppTheme.LIGHT -> ThemeChooserBadge(Color(0xFFF5F4F0), Color(0xFF5C6B3C))
-    AppTheme.BKSTYLE -> ThemeChooserBadge(Color(0xFFD9D3C7), Color(0xFF46532B))
-    AppTheme.NIGHT -> ThemeChooserBadge(Color(0xFF1C1C1A), Color(0xFF93B163))
-    AppTheme.JARVIS -> ThemeChooserBadge(Color(0xFF0C1520), Color(0xFF4DC2E6))
-    AppTheme.FRIDAY -> ThemeChooserBadge(Color(0xFFF8EFE3), Color(0xFFB8651B))
-    AppTheme.ULTRON -> ThemeChooserBadge(Color(0xFF121316), Color(0xFFF2566A))
-}
 @Composable
 private fun AutoShrinkThemeTitle(text: String, color: Color) {
     var size by remember(text) { mutableFloatStateOf(12f) }

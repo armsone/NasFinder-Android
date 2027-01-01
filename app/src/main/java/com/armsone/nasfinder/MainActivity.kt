@@ -1,5 +1,8 @@
 package com.armsone.nasfinder
 
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.remember
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -107,7 +110,10 @@ class MainActivity : ComponentActivity() {
             val updateState by appUpdateService.state.collectAsStateWithLifecycle()
             var ignoredUpdateVersion by rememberSaveable { mutableStateOf<Int?>(null) }
             var automaticDownloadEnabled by rememberSaveable { mutableStateOf(appUpdateService.automaticDownloadEnabled) }
-            NasFinderTheme(nasApplication.settings.theme(), nasApplication.settings.iconPack()) {
+            // 업데이트 대화상자도 선택을 바꾸는 즉시 같은 테마를 따른다.
+            val selectedTheme by remember(model) { model.state.map { it.theme }.distinctUntilChanged() }
+                .collectAsStateWithLifecycle(model.state.value.theme)
+            NasFinderTheme(selectedTheme, nasApplication.settings.iconPack()) {
                 NasFinderApp(
                     model,
                     automaticDownloadEnabled,

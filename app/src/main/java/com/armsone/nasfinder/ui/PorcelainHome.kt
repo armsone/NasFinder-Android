@@ -130,7 +130,7 @@ private fun porcelainBytes(value: Long): String {
 }
 
 /**
- * Unified home (all six themes) following the approved 01-home board: 즐겨찾기 title + 52 cover shelf directly on the
+ * Unified home (all selectable themes) following the approved 01-home board: 즐겨찾기 title + 52 cover shelf directly on the
  * page → 파일 열기 compact 2×2 source group + thin Browser/네트워크 추가 row → 영상 작업 red CTA + real memory drafts →
  * compact utility rows → 저장된 연결. Wide windows keep the persistent sidebar and the same 52 shelf; 파일 열기 | 영상 작업
  * split only when the actual main inner width reaches 660, otherwise they stack.

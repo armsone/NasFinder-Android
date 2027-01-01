@@ -32,8 +32,18 @@ class AppSettingsRepository(context: Context) {
         editor.commit()
     }
 
-    /** Six stable ids are read as-is; any older raw value (or none) reads as Light without rewriting the preference. */
-    fun theme(): AppTheme = AppTheme.fromStored(preferences.getString(KEY_THEME, null))
+    /**
+     * The selected theme (automatic when nothing is stored). An older raw value is rewritten to its current id, pinning
+     * the effective launcher icon in the same edit because that icon may still be derived from the old raw theme.
+     */
+    fun theme(): AppTheme {
+        val raw = preferences.getString(KEY_THEME, null)
+        val theme = AppTheme.fromStored(raw)
+        if (raw != null && raw != theme.id) {
+            preferences.edit().putString(KEY_ICON, icon().name).putString(KEY_THEME, theme.id).apply()
+        }
+        return theme
+    }
 
     fun iconPack(): InterfaceIconPack = preferences.getString(KEY_ICON_PACK, null)
         ?.let { stored -> InterfaceIconPack.entries.firstOrNull { it.name == stored } }
@@ -73,8 +83,10 @@ class AppSettingsRepository(context: Context) {
     fun setIcon(icon: LauncherIconVariant): AppIconChangeResult {
         val previousIcon = icon()
         val editor = preferences.edit().putString(KEY_ICON, icon.name)
-        // A legacy BK Style raw value (already shown as Light) would keep forcing Enamel; store the Light it reads as.
-        if (preferences.getString(KEY_THEME, null) == LEGACY_ENAMEL_THEME) editor.putString(KEY_THEME, AppTheme.LIGHT.id)
+        // A legacy BK Style raw value would keep forcing Enamel; store the theme it reads as.
+        if (preferences.getString(KEY_THEME, null) == LEGACY_ENAMEL_THEME) {
+            editor.putString(KEY_THEME, AppTheme.fromStored(LEGACY_ENAMEL_THEME).id)
+        }
         if (!editor.commit()) {
             return AppIconChangeResult.PreferenceWriteFailed(
                 previousIcon = previousIcon,

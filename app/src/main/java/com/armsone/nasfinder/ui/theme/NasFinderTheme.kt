@@ -1,6 +1,7 @@
 package com.armsone.nasfinder.ui.theme
 
 import android.app.Activity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -10,10 +11,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
@@ -31,7 +36,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
-import androidx.compose.ui.graphics.vector.group
 import androidx.compose.ui.unit.dp
 import kotlin.math.pow
 
@@ -39,8 +43,8 @@ val BrowserOrange = Color(0xFFFF9500)
 
 /**
  * One theme's semantic colours (HOME-VISUAL-EXECUTION-2232 §4, opaque sRGB, identical on Apple). [solidAction] is the
- * filled-CTA background carrying [onAccent]; it equals [accent] except BK Style, whose ornament accent #E44435 never
- * carries small white text (its CTA uses #C93629).
+ * filled-CTA background carrying [onAccent]. [secondaryAlt] is the quieter secondary used for playground/detail
+ * surfaces; it defaults to [secondary] so themes without a separate muted step keep one value.
  */
 @Immutable
 data class ThemePalette(
@@ -59,82 +63,27 @@ data class ThemePalette(
     val solidAction: Color = accent,
     /** Caution text/icon colour (always paired with a symbol and words, never colour alone); readable on `surface`. */
     val warn: Color = Color(0xFF8A5A00),
-)
+    val secondaryAlt: Color = secondary,
+) {
+    /** The second surface step (the theme's pressed/raised panel tone). */
+    val surface2: Color get() = pressed
+
+    /** The inset panel tone distinct from the page surface. */
+    val panel: Color get() = elevated
+}
 
 private fun palette(
     isDark: Boolean, background: Long, surface: Long, elevated: Long, border: Long, text: Long, secondary: Long,
     accent: Long, selected: Long, danger: Long, pressed: Long, onAccent: Long, solidAction: Long = accent,
-    warn: Long = if (isDark) 0xFFE5B85C else 0xFF8A5A00,
+    warn: Long = if (isDark) 0xFFE5B85C else 0xFF8A5A00, secondaryAlt: Long = secondary,
 ) = ThemePalette(
     isDark, Color(background), Color(surface), Color(elevated), Color(border), Color(text), Color(secondary),
     Color(accent), Color(selected), Color(danger), Color(pressed), Color(onAccent), Color(solidAction), Color(warn),
+    Color(secondaryAlt),
 )
 
+// 라이트·나이트 값은 놀이터(병기스타일) 팔레트와 같다.
 private val LightPalette = palette(
-    isDark = false,
-    background = 0xFFF5F4F0,
-    surface = 0xFFFFFFFF,
-    elevated = 0xFFFBFAF7,
-    border = 0xFFE2DFD5,
-    text = 0xFF1F211C,
-    secondary = 0xFF4A4C44,
-    accent = 0xFF5C6B3C,
-    selected = 0xFFE8EBDB,
-    danger = 0xFF9C3B2A,
-    pressed = 0xFFECEBE4,
-    onAccent = 0xFFFFFFFF,
-    solidAction = 0xFF5C6B3C,
-)
-
-private val BkStylePalette = palette(
-    isDark = false,
-    background = 0xFFD9D3C7,
-    surface = 0xFFECE8DF,
-    elevated = 0xFFE6E1D6,
-    border = 0xFFBDB6A7,
-    text = 0xFF1F211C,
-    secondary = 0xFF3A3A34,
-    accent = 0xFF46532C,
-    selected = 0xFFCDD0B8,
-    danger = 0xFF8A2F1F,
-    pressed = 0xFFCFC8BA,
-    onAccent = 0xFFFFFFFF,
-    solidAction = 0xFF46532C,
-)
-
-private val NightPalette = palette(
-    isDark = true,
-    background = 0xFF1C1C1A,
-    surface = 0xFF262622,
-    elevated = 0xFF242422,
-    border = 0xFF35342E,
-    text = 0xFFE9E7DF,
-    secondary = 0xFFC2BFB3,
-    accent = 0xFF93B163,
-    selected = 0xFF2A3022,
-    danger = 0xFFE08674,
-    pressed = 0xFF2E2E29,
-    onAccent = 0xFF14180D,
-    solidAction = 0xFF93B163,
-)
-
-private val JarvisPalette = palette(
-    isDark = true,
-    background = 0xFF0C1420,
-    surface = 0xFF162337,
-    elevated = 0xFF121C2B,
-    border = 0xFF20324A,
-    text = 0xFFE3EDF7,
-    secondary = 0xFFB3C4D6,
-    accent = 0xFF4CC2E6,
-    selected = 0xFF12324A,
-    danger = 0xFFF28B82,
-    pressed = 0xFF1C2D44,
-    onAccent = 0xFF04202B,
-    solidAction = 0xFF4CC2E6,
-)
-
-private val FridayPalette = palette(
     isDark = false,
     background = 0xFFF7EFE3,
     surface = 0xFFFFFDF8,
@@ -147,7 +96,22 @@ private val FridayPalette = palette(
     danger = 0xFFA3204A,
     pressed = 0xFFF0E2CC,
     onAccent = 0xFFFFFFFF,
-    solidAction = 0xFF9A4A12,
+)
+
+private val NightPalette = palette(
+    isDark = true,
+    background = 0xFF0C1420,
+    surface = 0xFF162337,
+    elevated = 0xFF121C2B,
+    border = 0xFF20324A,
+    text = 0xFFE3EDF7,
+    secondary = 0xFFB3C4D6,
+    accent = 0xFF4CC2E6,
+    selected = 0xFF12324A,
+    danger = 0xFFF28B82,
+    pressed = 0xFF1C2D44,
+    onAccent = 0xFF04202B,
+    warn = 0xFFF0B45C,
 )
 
 private val UltronPalette = palette(
@@ -157,21 +121,27 @@ private val UltronPalette = palette(
     elevated = 0xFF1A1C20,
     border = 0xFF2B2E34,
     text = 0xFFE6E7EA,
-    secondary = 0xFFB8BBC2,
+    secondary = 0xFF8E929B,
+    secondaryAlt = 0xFFB8BBC2,
     accent = 0xFFF2566A,
     selected = 0xFF3A1A20,
     danger = 0xFFFF9A9A,
     pressed = 0xFF272A30,
     onAccent = 0xFF1A0508,
     solidAction = 0xFFF2566A,
+    warn = 0xFFE8A24F,
 )
 
-fun paletteFor(theme: AppTheme): ThemePalette = when (theme) {
+/** Snapshot state: everything that resolved the automatic palette redraws when the device OS mode changes. */
+private var systemIsDark by mutableStateOf(false)
+
+fun paletteFor(theme: AppTheme): ThemePalette = paletteFor(theme, systemIsDark)
+
+/** Automatic mode follows the device OS light/dark setting; the other themes ignore it. */
+fun paletteFor(theme: AppTheme, systemDark: Boolean): ThemePalette = when (theme) {
+    AppTheme.AUTOMATIC -> if (systemDark) NightPalette else LightPalette
     AppTheme.LIGHT -> LightPalette
-    AppTheme.BKSTYLE -> BkStylePalette
     AppTheme.NIGHT -> NightPalette
-    AppTheme.JARVIS -> JarvisPalette
-    AppTheme.FRIDAY -> FridayPalette
     AppTheme.ULTRON -> UltronPalette
 }
 
@@ -203,30 +173,6 @@ object ThemeVectors {
         }.build()
     }
 
-    val Medium: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "ThemeMedium",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            // <circle cx="12" cy="12" r="8"/>
-            addPath(
-                pathData = addPathNodes("M 12 4 a 8 8 0 1 0 0.001 0 Z"),
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = 1.7f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            )
-            // <path d="M12 4a8 8 0 0 0 0 16z" fill="currentColor"/>
-            addPath(
-                pathData = addPathNodes("M 12 4 a 8 8 0 0 0 0 16 Z"),
-                fill = SolidColor(Color.White),
-            )
-        }.build()
-    }
-
     val Dark: ImageVector by lazy {
         ImageVector.Builder(
             name = "ThemeDark",
@@ -240,85 +186,6 @@ object ThemeVectors {
                 pathData = addPathNodes("M 19.5 14.6 A 8 8 0 0 1 9.4 4.5 a 8 8 0 1 0 10.1 10.1 Z"),
                 stroke = SolidColor(Color.White),
                 strokeLineWidth = 1.7f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            )
-        }.build()
-    }
-
-    val Jarvis: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "ThemeJarvis",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            // <circle cx="12" cy="12" r="9" stroke-dasharray="15.4 3.45" transform="rotate(-80 12 12)"/>
-            // ImageVector paths have no dash support: circumference 2*pi*9 = 56.549 = 3 periods of 18.85,
-            // so the dashes are three separate arcs (15.4 long, starting every 18.85 from 3 o'clock, clockwise),
-            // endpoints = (12 + 9cos(s/9), 12 + 9sin(s/9)) for arc length s.
-            group(
-                rotate = -80f,
-                pivotX = 12f,
-                pivotY = 12f,
-            ) {
-                listOf(
-                    "M 21 12 A 9 9 0 0 1 10.7413 20.9115",
-                    "M 7.4996 19.794 A 9 9 0 0 1 4.912 6.4538",
-                    "M 7.5008 4.2053 A 9 9 0 0 1 20.3473 8.6351",
-                ).forEach { arc ->
-                    addPath(
-                        pathData = addPathNodes(arc),
-                        stroke = SolidColor(Color.White),
-                        strokeLineWidth = 1.7f,
-                        strokeLineCap = StrokeCap.Round,
-                        strokeLineJoin = StrokeJoin.Round,
-                    )
-                }
-            }
-            // <circle cx="12" cy="12" r="5" stroke-width="1.4"/>
-            addPath(
-                pathData = addPathNodes("M 12 7 a 5 5 0 1 0 0.001 0 Z"),
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = 1.4f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            )
-            // <circle cx="12" cy="12" r="1.7" fill="currentColor" stroke="none"/>
-            addPath(
-                pathData = addPathNodes("M 12 10.3 a 1.7 1.7 0 1 0 0.001 0 Z"),
-                fill = SolidColor(Color.White),
-            )
-        }.build()
-    }
-
-    val Friday: ImageVector by lazy {
-        ImageVector.Builder(
-            name = "ThemeFriday",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).apply {
-            // <path d="M12 3l7.8 4.5v9L12 21l-7.8-4.5v-9z"/>
-            addPath(
-                pathData = addPathNodes("M 12 3 l 7.8 4.5 v 9 L 12 21 l -7.8 -4.5 v -9 Z"),
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = 1.7f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            )
-            // <circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/>
-            addPath(
-                pathData = addPathNodes("M 12 9 a 3 3 0 1 0 0.001 0 Z"),
-                fill = SolidColor(Color.White),
-            )
-            // <path d="M12 9V6.5M12 17.5V15M9 12H6.5M17.5 12H15" stroke-width="1.4"/>
-            addPath(
-                pathData = addPathNodes("M 12 9 V 6.5 M 12 17.5 V 15 M 9 12 H 6.5 M 17.5 12 H 15"),
-                stroke = SolidColor(Color.White),
-                strokeLineWidth = 1.4f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             )
@@ -358,11 +225,9 @@ object ThemeVectors {
     }
 
     fun vectorFor(theme: AppTheme): ImageVector = when (theme) {
+        AppTheme.AUTOMATIC -> Light
         AppTheme.LIGHT -> Light
-        AppTheme.BKSTYLE -> Medium
         AppTheme.NIGHT -> Dark
-        AppTheme.JARVIS -> Jarvis
-        AppTheme.FRIDAY -> Friday
         AppTheme.ULTRON -> Ultron
     }
 }
@@ -511,6 +376,8 @@ fun folderColor(theme: AppTheme): Color = paletteFor(theme).text
 
 @Composable
 fun NasFinderTheme(theme: AppTheme, iconPack: InterfaceIconPack = InterfaceIconPack.REALISTIC, content: @Composable () -> Unit) {
+    // 첫 화면을 그리기 전에 기기 OS 모드를 읽는다. 앱에서 고른 테마는 이 값에 섞이지 않는다.
+    systemIsDark = isSystemInDarkTheme()
     val p = paletteFor(theme)
     val dark = p.isDark
     val configuration = LocalConfiguration.current
@@ -555,7 +422,7 @@ fun NasFinderTheme(theme: AppTheme, iconPack: InterfaceIconPack = InterfaceIconP
         surfaceContainerHigh = p.elevated,
         surfaceContainerHighest = p.elevated,
     )
-    val activity = androidx.compose.ui.platform.LocalContext.current as? Activity
+    val activity = LocalContext.current as? Activity
     SideEffect {
         activity?.window?.let {
             it.statusBarColor = Color.Transparent.toArgb()

@@ -94,32 +94,27 @@ enum class SortField { NAME, KIND, SIZE, MODIFIED }
 enum class SortDirection { ASCENDING, DESCENDING }
 enum class NamePriority { NUMBERS_FIRST, KOREAN_FIRST, LATIN_FIRST }
 /**
- * The six selectable colour themes in chooser order. [id] is the stored value. Every raw value written by an older
- * version (SYSTEM, DAY, GRAPHITE_VERMILION, SKEUOMORPHIC, …) reads as [LIGHT]; nothing is rewritten on read.
+ * The four selectable colour themes in chooser order. [id] is the stored value. AUTOMATIC follows the device OS mode
+ * (light: LightPalette, dark: NightPalette); the other ids are fixed. Every raw value written by a
+ * previous version is migrated on read: the legacy Friday and medium ids become LIGHT, the legacy Jarvis and dark ids
+ * become NIGHT, and a missing or unknown value becomes AUTOMATIC (the default).
  */
 enum class AppTheme(val id: String, val title: String) {
-    LIGHT("light", "밝은"),
-    BKSTYLE("medium", "중간"),
-    NIGHT("dark", "어두운"),
-    JARVIS("jarvis", "자비스"),
-    FRIDAY("friday", "프라이데이"),
+    AUTOMATIC("auto", "자동"),
+    LIGHT("light", "라이트"),
+    NIGHT("night", "나이트"),
     ULTRON("ultron", "울트론");
 
     val next: AppTheme
         get() = entries[(ordinal + 1) % entries.size]
 
     companion object {
-        /** Former default name, kept readable for existing callers; it is simply the new default [LIGHT]. */
-        val SYSTEM: AppTheme get() = LIGHT
-
         fun fromStored(raw: String?): AppTheme = when (raw) {
-            "light" -> LIGHT
-            "medium", "bkstyle" -> BKSTYLE
-            "dark", "night" -> NIGHT
-            "jarvis" -> JARVIS
-            "friday" -> FRIDAY
+            "auto", "automatic" -> AUTOMATIC
+            "light", "medium", "bkstyle", "friday" -> LIGHT
+            "night", "dark", "jarvis" -> NIGHT
             "ultron" -> ULTRON
-            else -> entries.firstOrNull { it.id == raw } ?: LIGHT
+            else -> AUTOMATIC
         }
     }
 }
